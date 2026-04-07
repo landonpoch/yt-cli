@@ -1,0 +1,1467 @@
+use std::time::Duration;
+
+use color_eyre::eyre::Result;
+use crossterm::event::{self, Event, KeyCode, KeyModifiers};
+use ratatui::DefaultTerminal;
+use ratatui_image::picker::Picker;
+use tokio::sync::mpsc;
+
+use crate::data::cache::Cache;
+use crate::data::models::{ChannelInfo, VideoDetail, VideoEntry};
+use crate::data::ytdlp;
+use crate::event::DataResult;
+use crate::player;
+use crate::ui;
+use crate::ui::thumbnails::ThumbnailManager;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PlayerMode {
+    Tplay,
+    Mpv,
+    Vlc,
+}
+
+impl PlayerMode {
+    pub fn label(&self) -> &str {
+        match self {
+            PlayerMode::Tplay => "tplay",
+            PlayerMode::Mpv => "mpv",
+            PlayerMode::Vlc => "vlc",
+        }
+    }
+
+    pub fn next(&self, available: &[PlayerMode]) -> Self {
+        let idx = available.iter().position(|p| p == self).unwrap_or(0);
+        available[(idx + 1) % available.len()]
+    }
+
+    pub fn is_gui(&self) -> bool {
+        matches!(self, PlayerMode::Mpv | PlayerMode::Vlc)
+    }
+}
+
+pub enum ThumbnailEvent {
+    Downloaded {
+        video_id: String,
+        path: std::path::PathBuf,
+    },
+    Failed {
+        video_id: String,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Browse,
+    Detail,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Search,
+    Saved,
+    Trending,
+    Subscriptions,
+    History,
+    Liked,
+}
+
+impl Tab {
+    pub fn visible_tabs(has_auth: bool) -> Vec<Tab> {
+        let mut tabs = vec![Tab::Search, Tab::Saved, Tab::Trending];
+        if has_auth {
+            tabs.extend_from_slice(&[Tab::Subscriptions, Tab::History, Tab::Liked]);
+        }
+        tabs
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            Tab::Search => "Search",
+            Tab::Saved => "Saved",
+            Tab::Trending => "Trending",
+            Tab::Subscriptions => "Subscriptions",
+            Tab::History => "History",
+            Tab::Liked => "Liked",
+        }
+    }
+
+    pub fn feed_url(&self) -> Option<&str> {
+        match self {
+            Tab::Search | Tab::Saved => None,
+            Tab::Trending => Some("https://www.youtube.com/feed/trending"),
+            Tab::Subscriptions => Some("https://www.youtube.com/feed/subscriptions"),
+            Tab::History => Some("https://www.youtube.com/feed/history"),
+            Tab::Liked => Some("https://www.youtube.com/playlist?list=LL"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ChannelTab {
+    Videos,
+    Playlists,
+    Shorts,
+}
+
+impl ChannelTab {
+    pub fn url_path(&self) -> &str {
+        match self {
+            ChannelTab::Videos => "/videos",
+            ChannelTab::Playlists => "/playlists",
+            ChannelTab::Shorts => "/shorts",
+        }
+    }
+
+    pub fn next(&self) -> Self {
+        match self {
+            ChannelTab::Videos => ChannelTab::Playlists,
+            ChannelTab::Playlists => ChannelTab::Shorts,
+            ChannelTab::Shorts => ChannelTab::Videos,
+        }
+    }
+
+    pub fn prev(&self) -> Self {
+        match self {
+            ChannelTab::Videos => ChannelTab::Shorts,
+            ChannelTab::Playlists => ChannelTab::Videos,
+            ChannelTab::Shorts => ChannelTab::Playlists,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum BrowseContext {
+    Search { query: String },
+    Feed { tab: Tab },
+    Channel {
+        name: String,
+        url: String,
+        channel_tab: ChannelTab,
+    },
+}
+
+impl BrowseContext {
+    pub fn display_title(&self) -> String {
+        match self {
+            BrowseContext::Search { query } => format!("Results for: {query}"),
+            BrowseContext::Feed { tab } => tab.label().to_string(),
+            BrowseContext::Channel {
+                name,
+                channel_tab,
+                ..
+            } => {
+                let tabs = ["Videos", "Playlists", "Shorts"];
+                let active = match channel_tab {
+                    ChannelTab::Videos => 0,
+                    ChannelTab::Playlists => 1,
+                    ChannelTab::Shorts => 2,
+                };
+                let tab_str: Vec<String> = tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        if i == active {
+                            format!("*{t}")
+                        } else {
+                            t.to_string()
+                        }
+                    })
+                    .collect();
+                format!("{name}  [{}]  ('t' to switch)", tab_str.join(" | "))
+            }
+        }
+    }
+}
+
+pub struct App {
+    pub videos: Vec<VideoEntry>,
+    pub selected_index: usize,
+    pub search_input: String,
+    pub search_active: bool,
+    pub loading: bool,
+    pub error_message: Option<String>,
+    pub results_per_page: usize,
+    pub current_page: usize,
+    pub active_tab: Tab,
+    pub context: Option<BrowseContext>,
+    pub context_stack: Vec<(BrowseContext, Vec<VideoEntry>, usize, usize)>,
+    /// Saved state per tab: (videos, selected_index, page, context)
+    saved_tab_state: std::collections::HashMap<u8, (Vec<VideoEntry>, usize, usize, Option<BrowseContext>)>,
+    pub screen: Screen,
+    pub channel_info: Option<ChannelInfo>,
+    pub detail: Option<VideoDetail>,
+    pub detail_scroll: u16,
+    pub welcome_selected: usize,
+    pub saved_channel_idx: usize,
+    pub saved_focus_right: bool,
+    pub thumbnails: ThumbnailManager,
+    pub player_mode: PlayerMode,
+    pub available_players: Vec<PlayerMode>,
+    pub show_help: bool,
+    pub show_quit_confirm: bool,
+    pub browser: Option<String>,
+    running: bool,
+    data_tx: mpsc::Sender<DataResult>,
+    data_rx: mpsc::Receiver<DataResult>,
+    pub thumb_tx: mpsc::Sender<ThumbnailEvent>,
+    thumb_rx: mpsc::Receiver<ThumbnailEvent>,
+    pub cache: Cache,
+}
+
+impl App {
+    pub fn new(
+        results_per_page: usize,
+        picker: Option<Picker>,
+        browser: Option<String>,
+        available_players: Vec<PlayerMode>,
+    ) -> Result<Self> {
+        let (data_tx, data_rx) = mpsc::channel(16);
+        let (thumb_tx, thumb_rx) = mpsc::channel(64);
+        let cache = Cache::new()?;
+        Ok(Self {
+            videos: Vec::new(),
+            selected_index: 0,
+            search_input: String::new(),
+            search_active: false,
+            loading: false,
+            error_message: None,
+            results_per_page,
+            current_page: 1,
+            active_tab: Tab::Search,
+            context: None,
+            context_stack: Vec::new(),
+            saved_tab_state: std::collections::HashMap::new(),
+            screen: Screen::Browse,
+            channel_info: None,
+            detail: None,
+            detail_scroll: 0,
+            welcome_selected: 0,
+            saved_channel_idx: 0,
+            saved_focus_right: false,
+            thumbnails: ThumbnailManager::with_picker(picker),
+            player_mode: available_players[0],
+            available_players,
+            show_help: false,
+            show_quit_confirm: false,
+            browser,
+            running: true,
+            data_tx,
+            data_rx,
+            thumb_tx,
+            thumb_rx,
+            cache,
+        })
+    }
+
+    pub async fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        while self.running {
+            self.trigger_thumbnail_loads();
+
+            terminal.draw(|frame| {
+                let area = frame.area();
+                match self.screen {
+                    Screen::Browse => ui::browse::render(frame, self, area),
+                    Screen::Detail => ui::detail::render(frame, self, area),
+                }
+                if self.show_help {
+                    ui::help::render(frame, area);
+                }
+                if self.show_quit_confirm {
+                    ui::confirm::render(frame, area);
+                }
+            })?;
+
+            tokio::select! {
+                event = tokio::task::spawn_blocking(|| {
+                    event::poll(Duration::from_millis(50))
+                        .ok()
+                        .filter(|&ready| ready)
+                        .and_then(|_| event::read().ok())
+                }) => {
+                    if let Ok(Some(ev)) = event {
+                        self.handle_event(ev, terminal).await?;
+                    }
+                }
+                Some(result) = self.data_rx.recv() => {
+                    self.handle_data_result(result);
+                }
+                Some(thumb_event) = self.thumb_rx.recv() => {
+                    self.handle_thumbnail_event(thumb_event);
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    async fn handle_event(&mut self, event: Event, terminal: &mut DefaultTerminal) -> Result<()> {
+        if let Event::Key(key) = event {
+            // Quit confirmation takes priority
+            if self.show_quit_confirm {
+                match key.code {
+                    KeyCode::Enter => self.running = false,
+                    _ => self.show_quit_confirm = false,
+                }
+                return Ok(());
+            }
+            // Help overlay
+            if self.show_help {
+                self.show_help = false;
+                return Ok(());
+            }
+            match self.screen {
+                Screen::Browse => {
+                    if self.search_active {
+                        self.handle_search_input(key.code);
+                    } else {
+                        self.handle_normal_input(key.code, key.modifiers, terminal)
+                            .await?;
+                    }
+                }
+                Screen::Detail => {
+                    self.handle_detail_input(key.code, key.modifiers, terminal)
+                        .await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn request_quit(&mut self) {
+        self.show_quit_confirm = true;
+    }
+
+    fn go_back(&mut self) {
+        // Navigate back through: detail → channel stack → quit
+        if self.screen == Screen::Detail {
+            self.screen = Screen::Browse;
+            self.detail = None;
+            self.detail_scroll = 0;
+        } else if !self.context_stack.is_empty() {
+            self.pop_context();
+            // Clear channel info if we're no longer in a channel
+            if !matches!(self.context, Some(BrowseContext::Channel { .. })) {
+                self.channel_info = None;
+            }
+        } else {
+            self.request_quit();
+        }
+    }
+
+    fn handle_search_input(&mut self, key: KeyCode) {
+        match key {
+            KeyCode::Enter => {
+                self.search_active = false;
+                if !self.search_input.is_empty() {
+                    self.cache.add_search_history(&self.search_input);
+                    // If in a channel, search within that channel
+                    if let Some(BrowseContext::Channel { ref url, ref name, .. }) = self.context.clone() {
+                        let base_url = url.split("/videos").next()
+                            .or_else(|| url.split("/playlists").next())
+                            .or_else(|| url.split("/shorts").next())
+                            .or_else(|| url.split("/search").next())
+                            .unwrap_or(&url);
+                        let search_url = format!("{base_url}/search?query={}", self.search_input.replace(' ', "+"));
+                        // Push current state so Esc goes back
+                        self.context_stack.push((
+                            BrowseContext::Channel { name: name.clone(), url: url.clone(), channel_tab: ChannelTab::Videos },
+                            self.videos.clone(),
+                            self.selected_index,
+                            self.current_page,
+                        ));
+                        self.current_page = 1;
+                        self.context = Some(BrowseContext::Channel {
+                            name: format!("{name} — \"{}\"", self.search_input),
+                            url: search_url,
+                            channel_tab: ChannelTab::Videos,
+                        });
+                        self.trigger_fetch();
+                    } else {
+                        self.active_tab = Tab::Search;
+                        self.current_page = 1;
+                        self.context = Some(BrowseContext::Search {
+                            query: self.search_input.clone(),
+                        });
+                        self.context_stack.clear();
+                        self.trigger_fetch();
+                    }
+                }
+            }
+            KeyCode::Esc => {
+                self.search_active = false;
+            }
+            KeyCode::Backspace => {
+                self.search_input.pop();
+            }
+            KeyCode::Char(c) => {
+                self.search_input.push(c);
+            }
+            _ => {}
+        }
+    }
+
+    fn is_welcome_screen(&self) -> bool {
+        self.context.is_none()
+            && self.active_tab == Tab::Search
+            && self.videos.is_empty()
+            && !self.loading
+    }
+
+    async fn handle_normal_input(
+        &mut self,
+        key: KeyCode,
+        modifiers: KeyModifiers,
+        terminal: &mut DefaultTerminal,
+    ) -> Result<()> {
+        if self.error_message.is_some() {
+            self.error_message = None;
+        }
+
+        // Saved tab sidebar navigation — only when still on the saved feed, not after entering a channel
+        let on_saved_feed = self.active_tab == Tab::Saved
+            && matches!(self.context, Some(BrowseContext::Feed { .. }) | None);
+        if on_saved_feed {
+            match key {
+                KeyCode::Char('q') => {
+                    self.request_quit();
+                    return Ok(());
+                }
+                KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.request_quit();
+                    return Ok(());
+                }
+                KeyCode::Char('/') => {
+                    self.search_active = true;
+                    self.search_input.clear();
+                    return Ok(());
+                }
+                KeyCode::Char('?') => {
+                    self.show_help = true;
+                    return Ok(());
+                }
+                KeyCode::Char('p') => {
+                    self.player_mode = self.player_mode.next(&self.available_players);
+                    return Ok(());
+                }
+                _ => {}
+            }
+
+            if !self.saved_focus_right {
+                // Left sidebar focused
+                let channels = self.cache.load_saved_channels();
+                let total = channels.len() + 1; // +1 for "Saved Videos"
+                match key {
+                    KeyCode::Char('j') | KeyCode::Down => {
+                        self.saved_channel_idx = (self.saved_channel_idx + 1).min(total.saturating_sub(1));
+                        self.load_saved_selection();
+                    }
+                    KeyCode::Char('k') | KeyCode::Up => {
+                        self.saved_channel_idx = self.saved_channel_idx.saturating_sub(1);
+                        self.load_saved_selection();
+                    }
+                    KeyCode::Char('l') | KeyCode::Right => {
+                        // Shift focus to video list
+                        self.saved_focus_right = true;
+                        self.selected_index = 0;
+                    }
+                    KeyCode::Enter => {
+                        // Navigate into channel fully (with Videos/Playlists/Shorts tabs)
+                        let channels = self.cache.load_saved_channels();
+                        if self.saved_channel_idx == 0 {
+                            // "Saved Videos" — just focus the right pane
+                            self.saved_focus_right = true;
+                            self.selected_index = 0;
+                        } else if let Some(ch) = channels.get(self.saved_channel_idx - 1) {
+                            let name = ch.name.clone();
+                            let url = ch.url.clone();
+                            // Push saved tab state so Esc returns here
+                            if let Some(ctx) = self.context.clone() {
+                                self.context_stack.push((
+                                    ctx,
+                                    self.videos.clone(),
+                                    self.selected_index,
+                                    self.current_page,
+                                ));
+                            }
+                            self.current_page = 1;
+                            self.context = Some(BrowseContext::Channel {
+                                name,
+                                url,
+                                channel_tab: ChannelTab::Videos,
+                            });
+                            self.saved_focus_right = false;
+                            self.trigger_fetch();
+                        }
+                    }
+                    KeyCode::Tab => self.next_tab(),
+                    KeyCode::BackTab => self.prev_tab(),
+                    KeyCode::Esc => self.go_back(),
+                    KeyCode::Char(ch @ '1'..='9') => {
+                        let idx = (ch as usize) - ('1' as usize);
+                        let tabs = Tab::visible_tabs(self.browser.is_some());
+                        if let Some(&tab) = tabs.get(idx) {
+                            self.switch_tab(tab);
+                        }
+                    }
+                    _ => {}
+                }
+                return Ok(());
+            } else {
+                // Right pane focused on saved feed
+                match key {
+                    KeyCode::Esc => {
+                        self.saved_focus_right = false;
+                        return Ok(());
+                    }
+                    KeyCode::Char('h') | KeyCode::Left => {
+                        // Page back, or return to sidebar if on page 1
+                        if self.saved_channel_idx > 0 && self.current_page > 1 {
+                            self.page_saved_channel(-1);
+                        } else {
+                            self.saved_focus_right = false;
+                        }
+                        return Ok(());
+                    }
+                    KeyCode::Char('l') | KeyCode::Right => {
+                        if self.saved_channel_idx > 0 {
+                            self.page_saved_channel(1);
+                        }
+                        return Ok(());
+                    }
+                    _ => {
+                        // Fall through to normal input for video list navigation
+                    }
+                }
+            }
+        }
+
+        match key {
+            KeyCode::Char('q') => {
+                self.request_quit();
+            }
+            KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
+                self.request_quit();
+            }
+            KeyCode::Esc => {
+                self.go_back();
+            }
+            KeyCode::Char('/') => {
+                self.search_active = true;
+                self.search_input.clear();
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                if self.is_welcome_screen() {
+                    let history_len = self.cache.load_search_history().len();
+                    if history_len > 0 {
+                        self.welcome_selected = (self.welcome_selected + 1).min(history_len - 1);
+                    }
+                } else if !self.videos.is_empty() {
+                    self.selected_index = (self.selected_index + 1).min(self.videos.len() - 1);
+                }
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                if self.is_welcome_screen() {
+                    self.welcome_selected = self.welcome_selected.saturating_sub(1);
+                } else if self.selected_index > 0 {
+                    self.selected_index -= 1;
+                }
+            }
+            KeyCode::Char('l') | KeyCode::Right => {
+                self.next_page();
+            }
+            KeyCode::Char('h') | KeyCode::Left => {
+                self.prev_page();
+            }
+            KeyCode::Char('c') => {
+                self.browse_channel();
+            }
+            KeyCode::Char('p') => {
+                self.player_mode = self.player_mode.next(&self.available_players);
+            }
+            KeyCode::Tab => {
+                if matches!(self.context, Some(BrowseContext::Channel { .. })) {
+                    self.cycle_channel_tab();
+                } else {
+                    self.next_tab();
+                }
+            }
+            KeyCode::BackTab => {
+                if matches!(self.context, Some(BrowseContext::Channel { .. })) {
+                    self.cycle_channel_tab_prev();
+                } else {
+                    self.prev_tab();
+                }
+            }
+            KeyCode::Char(ch @ '1'..='9') => {
+                let idx = (ch as usize) - ('1' as usize);
+                if matches!(self.context, Some(BrowseContext::Channel { .. })) {
+                    let channel_tabs = [ChannelTab::Videos, ChannelTab::Playlists, ChannelTab::Shorts];
+                    if let Some(&tab) = channel_tabs.get(idx) {
+                        self.set_channel_tab(tab);
+                    }
+                } else {
+                    let tabs = Tab::visible_tabs(self.browser.is_some());
+                    if let Some(&tab) = tabs.get(idx) {
+                        self.switch_tab(tab);
+                    }
+                }
+            }
+            KeyCode::Char('a') => {
+                self.play_all(terminal).await?;
+            }
+            KeyCode::Char('d') => {
+                self.open_detail();
+            }
+            KeyCode::Char('s') => {
+                self.toggle_save();
+            }
+            KeyCode::Char('S') => {
+                self.toggle_save_channel();
+            }
+            KeyCode::Char('y') => {
+                self.copy_url();
+            }
+            KeyCode::Char('?') => {
+                self.show_help = true;
+            }
+            KeyCode::Enter => {
+                if self.is_welcome_screen() {
+                    let history = self.cache.load_search_history();
+                    if let Some(query) = history.get(self.welcome_selected) {
+                        self.search_input = query.clone();
+                        self.active_tab = Tab::Search;
+                        self.current_page = 1;
+                        self.context = Some(BrowseContext::Search {
+                            query: self.search_input.clone(),
+                        });
+                        self.trigger_fetch();
+                    }
+                    return Ok(());
+                }
+                if !self.videos.is_empty() {
+                    let video = &self.videos[self.selected_index];
+                    if video.is_playlist() {
+                        self.browse_playlist();
+                    } else if video.is_channel() {
+                        self.browse_channel_from_entry();
+                    } else {
+                        self.play_selected(terminal).await?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn handle_detail_input(
+        &mut self,
+        key: KeyCode,
+        modifiers: KeyModifiers,
+        terminal: &mut DefaultTerminal,
+    ) -> Result<()> {
+        if self.error_message.is_some() {
+            self.error_message = None;
+        }
+
+        match key {
+            KeyCode::Esc | KeyCode::Backspace => {
+                self.go_back();
+            }
+            KeyCode::Char('q') => {
+                self.request_quit();
+            }
+            KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
+                self.request_quit();
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.detail_scroll = self.detail_scroll.saturating_add(1);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.detail_scroll = self.detail_scroll.saturating_sub(1);
+            }
+            KeyCode::Char('c') => {
+                // Browse channel from detail
+                if let Some(ref detail) = self.detail {
+                    if let Some(ref url) = detail.channel_url {
+                        let channel_name = detail.channel.clone().unwrap_or_default();
+                        let channel_url = url.clone();
+                        self.screen = Screen::Browse;
+                        self.detail = None;
+                        self.detail_scroll = 0;
+
+                        if let Some(ctx) = self.context.clone() {
+                            self.context_stack.push((
+                                ctx,
+                                self.videos.clone(),
+                                self.selected_index,
+                                self.current_page,
+                            ));
+                        }
+                        self.current_page = 1;
+                        self.context = Some(BrowseContext::Channel {
+                            name: channel_name,
+                            url: channel_url,
+                            channel_tab: ChannelTab::Videos,
+                        });
+                        self.trigger_fetch();
+                    }
+                }
+            }
+            KeyCode::Char('s') => {
+                self.toggle_save();
+            }
+            KeyCode::Char('y') => {
+                self.copy_url_detail();
+            }
+            KeyCode::Char('?') => {
+                self.show_help = true;
+            }
+            KeyCode::Enter => {
+                self.play_from_detail(terminal).await?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn switch_tab(&mut self, tab: Tab) {
+        if tab == self.active_tab && self.context_stack.is_empty() {
+            return;
+        }
+
+        // Save current tab state
+        let old_key = self.active_tab as u8;
+        self.saved_tab_state.insert(
+            old_key,
+            (
+                std::mem::take(&mut self.videos),
+                self.selected_index,
+                self.current_page,
+                self.context.take(),
+            ),
+        );
+
+        self.active_tab = tab;
+        self.context_stack.clear();
+        self.thumbnails.clear_all();
+
+        // Restore saved state for the new tab if available
+        let new_key = tab as u8;
+        if let Some((videos, selected, page, context)) = self.saved_tab_state.remove(&new_key) {
+            if !videos.is_empty() {
+                self.videos = videos;
+                self.selected_index = selected;
+                self.current_page = page;
+                self.context = context;
+                return;
+            }
+        }
+
+        // No saved state — start fresh
+        self.current_page = 1;
+        self.selected_index = 0;
+
+        match tab {
+            Tab::Search => {
+                if self.search_input.is_empty() {
+                    self.context = None;
+                    self.videos.clear();
+                } else {
+                    self.context = Some(BrowseContext::Search {
+                        query: self.search_input.clone(),
+                    });
+                    self.trigger_fetch();
+                }
+            }
+            Tab::Saved => {
+                self.context = Some(BrowseContext::Feed { tab });
+                self.saved_channel_idx = 0;
+                self.saved_focus_right = false;
+                // Load saved videos by default (the "Saved Videos" entry)
+                self.videos = self.cache.load_saved_videos();
+                self.selected_index = 0;
+            }
+            _ => {
+                self.context = Some(BrowseContext::Feed { tab });
+                self.trigger_fetch();
+            }
+        }
+    }
+
+    fn next_tab(&mut self) {
+        let tabs = Tab::visible_tabs(self.browser.is_some());
+        let idx = tabs.iter().position(|t| *t == self.active_tab).unwrap_or(0);
+        let next = tabs[(idx + 1) % tabs.len()];
+        self.switch_tab(next);
+    }
+
+    fn prev_tab(&mut self) {
+        let tabs = Tab::visible_tabs(self.browser.is_some());
+        let idx = tabs.iter().position(|t| *t == self.active_tab).unwrap_or(0);
+        let prev = tabs[(idx + tabs.len() - 1) % tabs.len()];
+        self.switch_tab(prev);
+    }
+
+    pub fn trigger_initial_search(&mut self) {
+        self.active_tab = Tab::Search;
+        self.current_page = 1;
+        self.context = Some(BrowseContext::Search {
+            query: self.search_input.clone(),
+        });
+        self.trigger_fetch();
+    }
+
+    fn trigger_fetch(&mut self) {
+        self.loading = true;
+        self.error_message = None;
+        self.videos.clear();
+        self.selected_index = 0;
+        self.thumbnails.clear_all();
+
+        let context = match &self.context {
+            Some(ctx) => ctx.clone(),
+            None => return,
+        };
+        let count = self.results_per_page;
+        let page = self.current_page;
+        let tx = self.data_tx.clone();
+        let browser = self.browser.clone();
+
+        tokio::spawn(async move {
+            let result = match context {
+                BrowseContext::Search { ref query } => {
+                    let total = count * page;
+                    match ytdlp::search_videos(query, total, &browser).await {
+                        Ok(videos) => {
+                            let start = count * (page - 1);
+                            let page_videos = videos.into_iter().skip(start).collect();
+                            DataResult::SearchResults(page_videos)
+                        }
+                        Err(e) => DataResult::Error(e.to_string()),
+                    }
+                }
+                BrowseContext::Feed { tab } => {
+                    let url = tab.feed_url().unwrap_or("");
+                    match ytdlp::fetch_feed(url, count, page, &browser).await {
+                        Ok(videos) => DataResult::SearchResults(videos),
+                        Err(e) => DataResult::Error(e.to_string()),
+                    }
+                }
+                BrowseContext::Channel { ref url, channel_tab, .. } => {
+                    // Playlist URLs go directly to fetch_feed, channel URLs use fetch_channel_videos
+                    if url.contains("playlist?list=") {
+                        match ytdlp::fetch_feed(url, count, page, &browser).await {
+                            Ok(videos) => DataResult::SearchResults(videos),
+                            Err(e) => DataResult::Error(e.to_string()),
+                        }
+                    } else {
+                        let path = channel_tab.url_path();
+                        match ytdlp::fetch_channel_videos(url, path, count, page, &browser).await {
+                            Ok(result) => DataResult::ChannelResults(result.videos, result.channel_info),
+                            Err(e) => DataResult::Error(e.to_string()),
+                        }
+                    }
+                }
+            };
+            let _ = tx.send(result).await;
+        });
+    }
+
+    fn browse_channel(&mut self) {
+        if self.videos.is_empty() || self.loading {
+            return;
+        }
+
+        let video = &self.videos[self.selected_index];
+        let channel_url = match &video.channel_url {
+            Some(url) => url.clone(),
+            None => {
+                self.error_message = Some("No channel URL available".to_string());
+                return;
+            }
+        };
+        let channel_name = video.display_channel().to_string();
+
+        if let Some(ctx) = self.context.clone() {
+            self.context_stack.push((
+                ctx,
+                self.videos.clone(),
+                self.selected_index,
+                self.current_page,
+            ));
+        }
+
+        self.current_page = 1;
+        self.context = Some(BrowseContext::Channel {
+            name: channel_name,
+            url: channel_url,
+            channel_tab: ChannelTab::Videos,
+        });
+        self.trigger_fetch();
+    }
+
+    fn browse_channel_from_entry(&mut self) {
+        if self.videos.is_empty() {
+            return;
+        }
+        let video = &self.videos[self.selected_index];
+        let channel_url = match video.browse_channel_url() {
+            Some(url) => url,
+            None => return,
+        };
+        let channel_name = video.display_title().to_string();
+
+        if let Some(ctx) = self.context.clone() {
+            self.context_stack.push((
+                ctx,
+                self.videos.clone(),
+                self.selected_index,
+                self.current_page,
+            ));
+        }
+
+        self.current_page = 1;
+        self.context = Some(BrowseContext::Channel {
+            name: channel_name,
+            url: channel_url,
+            channel_tab: ChannelTab::Videos,
+        });
+        self.trigger_fetch();
+    }
+
+    fn browse_playlist(&mut self) {
+        if self.videos.is_empty() {
+            return;
+        }
+        let video = &self.videos[self.selected_index];
+        let playlist_url = match video.playlist_url() {
+            Some(url) => url,
+            None => return,
+        };
+        let playlist_name = video.display_title().to_string();
+
+        if let Some(ctx) = self.context.clone() {
+            self.context_stack.push((
+                ctx,
+                self.videos.clone(),
+                self.selected_index,
+                self.current_page,
+            ));
+        }
+
+        self.current_page = 1;
+        // Treat playlist as a feed
+        self.context = Some(BrowseContext::Channel {
+            name: playlist_name,
+            url: playlist_url,
+            channel_tab: ChannelTab::Videos,
+        });
+        self.trigger_fetch();
+    }
+
+    fn cycle_channel_tab(&mut self) {
+        if let Some(BrowseContext::Channel { channel_tab, .. }) = &mut self.context {
+            *channel_tab = channel_tab.next();
+            self.current_page = 1;
+            self.trigger_fetch();
+        }
+    }
+
+    fn cycle_channel_tab_prev(&mut self) {
+        if let Some(BrowseContext::Channel { channel_tab, .. }) = &mut self.context {
+            *channel_tab = channel_tab.prev();
+            self.current_page = 1;
+            self.trigger_fetch();
+        }
+    }
+
+    fn set_channel_tab(&mut self, tab: ChannelTab) {
+        if let Some(BrowseContext::Channel { channel_tab, .. }) = &mut self.context {
+            if *channel_tab == tab {
+                return;
+            }
+            *channel_tab = tab;
+            self.current_page = 1;
+            self.trigger_fetch();
+        }
+    }
+
+    fn pop_context(&mut self) {
+        if let Some((ctx, videos, selected, page)) = self.context_stack.pop() {
+            self.context = Some(ctx);
+            self.videos = videos;
+            self.selected_index = selected;
+            self.current_page = page;
+            self.loading = false;
+            self.thumbnails.clear_all();
+        }
+    }
+
+    fn toggle_save(&mut self) {
+        if self.videos.is_empty() {
+            return;
+        }
+        let video = &self.videos[self.selected_index];
+        let video_id = video.id.as_deref().unwrap_or("");
+        if video_id.is_empty() {
+            return;
+        }
+        if self.cache.is_saved(video_id) {
+            self.cache.unsave_video(video_id);
+            self.error_message = Some("Removed from saved".to_string());
+        } else {
+            self.cache.save_video(video);
+            self.error_message = Some("Saved!".to_string());
+        }
+    }
+
+    fn page_saved_channel(&mut self, delta: i32) {
+        let channels = self.cache.load_saved_channels();
+        if let Some(ch) = channels.get(self.saved_channel_idx - 1) {
+            let new_page = (self.current_page as i32 + delta).max(1) as usize;
+            if new_page == self.current_page {
+                return;
+            }
+            self.current_page = new_page;
+            self.loading = true;
+            self.videos.clear();
+            self.selected_index = 0;
+            self.thumbnails.clear_all();
+            let url = ch.url.clone();
+            let count = self.results_per_page;
+            let page = self.current_page;
+            let tx = self.data_tx.clone();
+            let browser = self.browser.clone();
+            tokio::spawn(async move {
+                match ytdlp::fetch_channel_videos(&url, "/videos", count, page, &browser).await {
+                    Ok(result) => {
+                        let _ = tx.send(DataResult::SearchResults(result.videos)).await;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(DataResult::Error(e.to_string())).await;
+                    }
+                }
+            });
+        }
+    }
+
+    fn load_saved_selection(&mut self) {
+        let channels = self.cache.load_saved_channels();
+        self.thumbnails.clear_all();
+        self.selected_index = 0;
+
+        if self.saved_channel_idx == 0 {
+            // "Saved Videos" selected
+            self.videos = self.cache.load_saved_videos();
+        } else {
+            // A channel selected — fetch its videos
+            let ch_idx = self.saved_channel_idx - 1;
+            if let Some(ch) = channels.get(ch_idx) {
+                self.loading = true;
+                self.videos.clear();
+                let url = ch.url.clone();
+                let count = self.results_per_page;
+                let tx = self.data_tx.clone();
+                let browser = self.browser.clone();
+                tokio::spawn(async move {
+                    match ytdlp::fetch_channel_videos(&url, "/videos", count, 1, &browser).await {
+                        Ok(result) => {
+                            let _ = tx.send(DataResult::SearchResults(result.videos)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(DataResult::Error(e.to_string())).await;
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    fn toggle_save_channel(&mut self) {
+        use crate::data::cache::SavedChannel;
+        let (name, url) = match &self.context {
+            Some(BrowseContext::Channel { name, url, .. }) => (name.clone(), url.clone()),
+            _ => {
+                self.error_message = Some("Not in a channel view".to_string());
+                return;
+            }
+        };
+        if self.cache.is_channel_saved(&url) {
+            self.cache.unsave_channel(&url);
+            self.error_message = Some(format!("Unfollowed {name}"));
+        } else {
+            self.cache.save_channel(&SavedChannel {
+                name: name.clone(),
+                url: url.clone(),
+            });
+            self.error_message = Some(format!("Following {name}!"));
+        }
+    }
+
+    fn copy_url(&mut self) {
+        if self.videos.is_empty() {
+            return;
+        }
+        let video = &self.videos[self.selected_index];
+        let url = match video.youtube_url() {
+            Some(url) => url,
+            None => {
+                self.error_message = Some("No URL to copy".to_string());
+                return;
+            }
+        };
+
+        // Use pbcopy on macOS
+        let result = std::process::Command::new("pbcopy")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                if let Some(ref mut stdin) = child.stdin {
+                    stdin.write_all(url.as_bytes())?;
+                }
+                child.wait()
+            });
+
+        match result {
+            Ok(_) => self.error_message = Some("URL copied!".to_string()),
+            Err(_) => self.error_message = Some("Failed to copy URL".to_string()),
+        }
+    }
+
+    fn next_page(&mut self) {
+        if self.context.is_none() || self.loading {
+            return;
+        }
+        self.current_page += 1;
+        self.trigger_fetch();
+    }
+
+    fn prev_page(&mut self) {
+        if self.context.is_none() || self.loading || self.current_page <= 1 {
+            return;
+        }
+        self.current_page -= 1;
+        self.trigger_fetch();
+    }
+
+    fn open_detail(&mut self) {
+        if self.videos.is_empty() {
+            return;
+        }
+        let video = &self.videos[self.selected_index];
+        let url = match video.youtube_url() {
+            Some(url) => url,
+            None => return,
+        };
+
+        self.screen = Screen::Detail;
+        self.detail = None;
+        self.detail_scroll = 0;
+
+        // Trigger thumbnail load for the video in detail view
+        if let Some(id) = &video.id {
+            if !self.thumbnails.states.contains_key(id.as_str()) {
+                // It should already be loaded from browse, but just in case
+            }
+        }
+
+        let tx = self.data_tx.clone();
+        let browser = self.browser.clone();
+
+        tokio::spawn(async move {
+            let result = match ytdlp::fetch_video_detail(&url, &browser).await {
+                Ok(detail) => DataResult::VideoDetail(detail),
+                Err(e) => DataResult::Error(e.to_string()),
+            };
+            let _ = tx.send(result).await;
+        });
+    }
+
+    fn copy_url_detail(&mut self) {
+        let url = self
+            .detail
+            .as_ref()
+            .and_then(|d| d.youtube_url());
+        let url = match url {
+            Some(u) => u,
+            None => {
+                self.error_message = Some("No URL to copy".to_string());
+                return;
+            }
+        };
+
+        let result = std::process::Command::new("pbcopy")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                if let Some(ref mut stdin) = child.stdin {
+                    stdin.write_all(url.as_bytes())?;
+                }
+                child.wait()
+            });
+
+        match result {
+            Ok(_) => self.error_message = Some("URL copied!".to_string()),
+            Err(_) => self.error_message = Some("Failed to copy URL".to_string()),
+        }
+    }
+
+    async fn play_from_detail(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        let url = match self.detail.as_ref().and_then(|d| d.youtube_url()) {
+            Some(url) => url,
+            None => {
+                self.error_message = Some("No URL available".to_string());
+                return Ok(());
+            }
+        };
+        let title = self
+            .detail
+            .as_ref()
+            .and_then(|d| d.title.clone())
+            .unwrap_or_default();
+
+        if self.player_mode.is_gui() {
+            match player::play_detached(&url, self.player_mode).await {
+                Ok(()) => {
+                    self.error_message =
+                        Some(format!("Opened in {}", self.player_mode.label()));
+                }
+                Err(e) => {
+                    self.error_message = Some(format!("Playback error: {e}"));
+                }
+            }
+        } else {
+            if let Err(e) = player::play_terminal(&url, &title).await {
+                self.error_message = Some(format!("Playback error: {e}"));
+            }
+            self.thumbnails.clear_all();
+            terminal.clear()?;
+        }
+
+        Ok(())
+    }
+
+    fn handle_data_result(&mut self, result: DataResult) {
+        self.loading = false;
+        match result {
+            DataResult::SearchResults(videos) => {
+                self.videos = videos;
+                self.selected_index = 0;
+            }
+            DataResult::ChannelResults(videos, info) => {
+                self.videos = videos;
+                self.selected_index = 0;
+                if info.is_some() {
+                    self.channel_info = info;
+                }
+            }
+            DataResult::VideoDetail(detail) => {
+                self.detail = Some(detail);
+            }
+            DataResult::Error(msg) => {
+                self.error_message = Some(msg);
+                if self.screen == Screen::Detail && self.detail.is_none() {
+                    self.screen = Screen::Browse;
+                }
+            }
+        }
+    }
+
+    fn handle_thumbnail_event(&mut self, event: ThumbnailEvent) {
+        match event {
+            ThumbnailEvent::Downloaded { video_id, path } => {
+                self.thumbnails.mark_downloaded(&video_id, path);
+                self.thumbnails.start_encoding(&video_id);
+            }
+            ThumbnailEvent::Failed { video_id } => {
+                self.thumbnails.mark_failed(&video_id);
+            }
+        }
+    }
+
+    fn trigger_thumbnail_loads(&mut self) {
+        if !self.thumbnails.has_picker() {
+            return;
+        }
+
+        for video in &self.videos {
+            let video_id = match &video.id {
+                Some(id) if !id.is_empty() => id.clone(),
+                _ => continue,
+            };
+
+            if self.thumbnails.states.contains_key(&video_id) {
+                continue;
+            }
+
+            let thumb_url = match video.best_thumbnail_url() {
+                Some(url) => url,
+                None => continue,
+            };
+
+            self.thumbnails.mark_fetching(&video_id);
+
+            let thumb_tx = self.thumb_tx.clone();
+            let cache_thumb_dir = self.cache.thumbnail_dir.clone();
+
+            tokio::spawn(async move {
+                let path = cache_thumb_dir.join(format!("{video_id}.jpg"));
+                // Check cache — reject files under 2KB (likely generic placeholder icons)
+                let cached_ok = path.exists()
+                    && tokio::fs::metadata(&path)
+                        .await
+                        .map(|m| m.len() > 2048)
+                        .unwrap_or(false);
+                let result = if cached_ok {
+                    ThumbnailEvent::Downloaded {
+                        video_id: video_id.clone(),
+                        path,
+                    }
+                } else {
+                    let url = thumb_url;
+                    match reqwest::get(&url).await {
+                        Ok(resp) => match resp.bytes().await {
+                            Ok(bytes) => {
+                                if tokio::fs::write(&path, &bytes).await.is_ok() {
+                                    ThumbnailEvent::Downloaded {
+                                        video_id: video_id.clone(),
+                                        path,
+                                    }
+                                } else {
+                                    ThumbnailEvent::Failed {
+                                        video_id: video_id.clone(),
+                                    }
+                                }
+                            }
+                            Err(_) => ThumbnailEvent::Failed {
+                                video_id: video_id.clone(),
+                            },
+                        },
+                        Err(_) => ThumbnailEvent::Failed {
+                            video_id: video_id.clone(),
+                        },
+                    }
+                };
+                let _ = thumb_tx.send(result).await;
+            });
+        }
+    }
+
+    async fn play_all(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        if self.videos.is_empty() {
+            return Ok(());
+        }
+
+        // Get the playlist/channel URL if we have one, or build a list from current videos
+        let context_url = match &self.context {
+            Some(BrowseContext::Channel { url, .. }) => Some(url.clone()),
+            _ => None,
+        };
+
+        if self.player_mode.is_gui() {
+            if self.player_mode == PlayerMode::Mpv {
+                // mpv handles playlist/channel URLs natively
+                let url = context_url.unwrap_or_else(|| {
+                    self.videos[self.selected_index]
+                        .youtube_url()
+                        .unwrap_or_default()
+                });
+                match player::play_detached(&url, self.player_mode).await {
+                    Ok(()) => {
+                        self.error_message = Some(format!(
+                            "Playing all in {}",
+                            self.player_mode.label()
+                        ));
+                    }
+                    Err(e) => {
+                        self.error_message = Some(format!("Playback error: {e}"));
+                    }
+                }
+            } else {
+                // VLC: resolve each video URL and pass as playlist
+                let urls: Vec<String> = self.videos[self.selected_index..]
+                    .iter()
+                    .filter(|v| v.is_video())
+                    .filter_map(|v| v.youtube_url())
+                    .collect();
+                match player::play_detached_playlist(&urls, self.player_mode).await {
+                    Ok(()) => {
+                        self.error_message = Some(format!(
+                            "Playing {} tracks in {}",
+                            urls.len(),
+                            self.player_mode.label()
+                        ));
+                    }
+                    Err(e) => {
+                        self.error_message = Some(format!("Playback error: {e}"));
+                    }
+                }
+            }
+        } else {
+            // For tplay, chain through current video list starting from selected
+            let urls: Vec<(String, String)> = self.videos[self.selected_index..]
+                .iter()
+                .filter(|v| v.is_video())
+                .filter_map(|v| {
+                    v.youtube_url()
+                        .map(|url| (url, v.display_title().to_string()))
+                })
+                .collect();
+
+            if urls.is_empty() {
+                return Ok(());
+            }
+
+            if let Err(e) = player::play_playlist_terminal(&urls).await {
+                self.error_message = Some(format!("Playback error: {e}"));
+            }
+            self.thumbnails.clear_all();
+            terminal.clear()?;
+        }
+
+        Ok(())
+    }
+
+    async fn play_selected(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        if self.videos.is_empty() {
+            return Ok(());
+        }
+
+        let video = &self.videos[self.selected_index];
+        let url = match video.youtube_url() {
+            Some(url) => url,
+            None => {
+                self.error_message = Some("No URL available for this video".to_string());
+                return Ok(());
+            }
+        };
+
+        let title = video.display_title().to_string();
+
+        if self.player_mode.is_gui() {
+            // GUI players: spawn detached, stay in TUI
+            match player::play_detached(&url, self.player_mode).await {
+                Ok(()) => {
+                    self.error_message =
+                        Some(format!("Opened in {}", self.player_mode.label()));
+                }
+                Err(e) => {
+                    self.error_message = Some(format!("Playback error: {e}"));
+                }
+            }
+        } else {
+            // Terminal player: suspend TUI
+            if let Err(e) = player::play_terminal(&url, &title).await {
+                self.error_message = Some(format!("Playback error: {e}"));
+            }
+            self.thumbnails.clear_all();
+            terminal.clear()?;
+        }
+
+        Ok(())
+    }
+}
