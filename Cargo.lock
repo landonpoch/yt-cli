@@ -3783,7 +3783,7 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 [[package]]
 name = "tplay"
 version = "0.10.0"
-source = "git+https://github.com/landonpoch/tplay?branch=lmp%2Fsextant-rendering#ea80cc9c6c30f6a9e182e05e48fa45b656df0a4d"
+source = "git+https://github.com/landonpoch/tplay?branch=lmp%2Fsextant-rendering#76f0978d64d948637a9635335d445174222d30bb"
 dependencies = [
  "clap",
  "crossbeam-channel",
