@@ -55,6 +55,21 @@ pub fn hint(key: &str, label: &str) -> [Span<'static>; 2] {
 }
 
 /// The app's mark: a red play badge.
+/// A status bar message: an error, or else a confirmation.
+pub fn status_message(error: Option<&str>, notice: Option<&str>) -> Option<Span<'static>> {
+    match (error, notice) {
+        (Some(err), _) => Some(Span::styled(
+            format!(" ✖ {err}"),
+            Style::default().fg(ACCENT),
+        )),
+        (None, Some(note)) => Some(Span::styled(
+            format!(" ✓ {note}"),
+            Style::default().fg(INFO),
+        )),
+        (None, None) => None,
+    }
+}
+
 pub fn brand() -> Span<'static> {
     Span::styled(
         " ▶ yt-cli ",

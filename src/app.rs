@@ -215,6 +215,8 @@ pub struct App {
     pub search_active: bool,
     pub loading: bool,
     pub error_message: Option<String>,
+    /// A confirmation shown in the status bar until the next key.
+    pub notice: Option<String>,
     pub results_per_page: usize,
     pub current_page: usize,
     pub active_tab: Tab,
@@ -281,6 +283,7 @@ impl App {
             search_active: false,
             loading: false,
             error_message: None,
+            notice: None,
             results_per_page,
             current_page: 1,
             active_tab: Tab::Search,
@@ -537,9 +540,8 @@ impl App {
         modifiers: KeyModifiers,
         terminal: &mut DefaultTerminal,
     ) -> Result<()> {
-        if self.error_message.is_some() {
-            self.error_message = None;
-        }
+        self.error_message = None;
+        self.notice = None;
 
         // Saved tab sidebar navigation — only when still on the saved feed, not after entering a channel
         let on_saved_feed = self.active_tab == Tab::Saved
@@ -807,9 +809,8 @@ impl App {
         modifiers: KeyModifiers,
         terminal: &mut DefaultTerminal,
     ) -> Result<()> {
-        if self.error_message.is_some() {
-            self.error_message = None;
-        }
+        self.error_message = None;
+        self.notice = None;
 
         match key {
             KeyCode::Esc | KeyCode::Backspace => {
@@ -1270,33 +1271,21 @@ impl App {
     }
 
     fn copy_url(&mut self) {
-        if self.videos.is_empty() {
-            return;
-        }
-        let video = &self.videos[self.selected_index];
-        let url = match video.youtube_url() {
-            Some(url) => url,
-            None => {
-                self.error_message = Some("No URL to copy".to_string());
-                return;
+        let url = self
+            .videos
+            .get(self.selected_index)
+            .and_then(|v| v.youtube_url());
+        self.copy_link(url);
+    }
+
+    /// Copies a video's link, and says whether that worked.
+    fn copy_link(&mut self, url: Option<String>) {
+        match url {
+            Some(url) if crate::clipboard::copy(&url) => {
+                self.notice = Some("Link copied".to_string());
             }
-        };
-
-        // Use pbcopy on macOS
-        let result = std::process::Command::new("pbcopy")
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut child| {
-                use std::io::Write;
-                if let Some(ref mut stdin) = child.stdin {
-                    stdin.write_all(url.as_bytes())?;
-                }
-                child.wait()
-            });
-
-        match result {
-            Ok(_) => self.error_message = Some("URL copied!".to_string()),
-            Err(_) => self.error_message = Some("Failed to copy URL".to_string()),
+            Some(_) => self.error_message = Some("Couldn't copy the link".to_string()),
+            None => self.error_message = Some("No link to copy".to_string()),
         }
     }
 
@@ -1351,29 +1340,7 @@ impl App {
 
     fn copy_url_detail(&mut self) {
         let url = self.detail.as_ref().and_then(|d| d.youtube_url());
-        let url = match url {
-            Some(u) => u,
-            None => {
-                self.error_message = Some("No URL to copy".to_string());
-                return;
-            }
-        };
-
-        let result = std::process::Command::new("pbcopy")
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut child| {
-                use std::io::Write;
-                if let Some(ref mut stdin) = child.stdin {
-                    stdin.write_all(url.as_bytes())?;
-                }
-                child.wait()
-            });
-
-        match result {
-            Ok(_) => self.error_message = Some("URL copied!".to_string()),
-            Err(_) => self.error_message = Some("Failed to copy URL".to_string()),
-        }
+        self.copy_link(url);
     }
 
     async fn play_from_detail(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {

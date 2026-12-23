@@ -4478,6 +4478,7 @@ dependencies = [
 name = "yt-cli"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "clap",
  "color-eyre",
  "crossterm 0.29.0",

@@ -675,11 +675,10 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
         .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
         .sum();
 
-    let left: Vec<Span> = if let Some(ref err) = app.error_message {
-        vec![Span::styled(
-            format!(" ✖ {err}"),
-            Style::default().fg(theme::ACCENT),
-        )]
+    let left: Vec<Span> = if let Some(message) =
+        theme::status_message(app.error_message.as_deref(), app.notice.as_deref())
+    {
+        vec![message]
     } else {
         let hints: &[(&str, &str)] = if app.search_active {
             &[("enter", "search"), ("esc", "cancel")]

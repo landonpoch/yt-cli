@@ -22,7 +22,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
 
     render_header(frame, app, chunks[0]);
     render_detail_content(frame, app, chunks[1]);
-    render_status_bar(frame, chunks[2]);
+    render_status_bar(frame, app, chunks[2]);
 }
 
 fn render_header(frame: &mut Frame, app: &App, area: Rect) {
@@ -203,7 +203,13 @@ fn render_detail_content(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(desc, desc_inner);
 }
 
-fn render_status_bar(frame: &mut Frame, area: Rect) {
+fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
+    if let Some(message) =
+        theme::status_message(app.error_message.as_deref(), app.notice.as_deref())
+    {
+        frame.render_widget(Paragraph::new(Line::from(message)), area);
+        return;
+    }
     let hints: Vec<Span> = [
         theme::hint("enter", "play"),
         theme::hint("j k", "scroll"),
