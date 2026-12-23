@@ -33,9 +33,7 @@ pub fn render(frame: &mut Frame, area: Rect, search_history: &[String], selected
         .map(|line| {
             Line::from(Span::styled(
                 *line,
-                Style::default()
-                    .fg(Color::Red)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
             ))
         })
         .collect();
@@ -69,10 +67,7 @@ pub fn render(frame: &mut Frame, area: Rect, search_history: &[String], selected
             let is_selected = i == selected;
             if is_selected {
                 lines.push(Line::from(vec![
-                    Span::styled(
-                        "  ▶ ",
-                        Style::default().fg(Color::Red),
-                    ),
+                    Span::styled("  ▶ ", Style::default().fg(Color::Red)),
                     Span::styled(
                         query.as_str(),
                         Style::default()
@@ -82,10 +77,7 @@ pub fn render(frame: &mut Frame, area: Rect, search_history: &[String], selected
                 ]));
             } else {
                 lines.push(Line::from(vec![
-                    Span::styled(
-                        "    ",
-                        Style::default().fg(Color::DarkGray),
-                    ),
+                    Span::styled("    ", Style::default().fg(Color::DarkGray)),
                     Span::styled(query.as_str(), Style::default().fg(Color::DarkGray)),
                 ]));
             }

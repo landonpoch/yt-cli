@@ -21,7 +21,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(3), // tab bar + context
-            Constraint::Min(5),   // video list
+            Constraint::Min(5),    // video list
             Constraint::Length(1), // status bar
         ])
         .split(area);
@@ -35,20 +35,14 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
         // Saved tab: channel list sidebar + videos
         let content_chunks = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Length(SIDEBAR_WIDTH),
-                Constraint::Min(30),
-            ])
+            .constraints([Constraint::Length(SIDEBAR_WIDTH), Constraint::Min(30)])
             .split(chunks[1]);
         render_saved_sidebar(frame, app, content_chunks[0]);
         render_video_list(frame, app, content_chunks[1]);
     } else if in_channel && app.channel_info.is_some() {
         let content_chunks = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Length(SIDEBAR_WIDTH),
-                Constraint::Min(30),
-            ])
+            .constraints([Constraint::Length(SIDEBAR_WIDTH), Constraint::Min(30)])
             .split(chunks[1]);
         render_channel_sidebar(frame, app, content_chunks[0]);
         render_video_list(frame, app, content_chunks[1]);
@@ -77,7 +71,11 @@ fn render_header(frame: &mut Frame, app: &App, area: Rect) {
     let (tab_titles, selected_idx, context_title) = if in_channel {
         // Channel view: show channel tabs instead of root tabs
         use crate::app::ChannelTab;
-        let channel_tabs = [ChannelTab::Videos, ChannelTab::Playlists, ChannelTab::Shorts];
+        let channel_tabs = [
+            ChannelTab::Videos,
+            ChannelTab::Playlists,
+            ChannelTab::Shorts,
+        ];
         let current_tab = match &app.context {
             Some(BrowseContext::Channel { channel_tab, .. }) => *channel_tab,
             _ => ChannelTab::Videos,
@@ -93,7 +91,10 @@ fn render_header(frame: &mut Frame, app: &App, area: Rect) {
                 Line::from(label.to_string())
             })
             .collect();
-        let idx = channel_tabs.iter().position(|t| *t == current_tab).unwrap_or(0);
+        let idx = channel_tabs
+            .iter()
+            .position(|t| *t == current_tab)
+            .unwrap_or(0);
         let name = match &app.context {
             Some(BrowseContext::Channel { name, .. }) => name.clone(),
             _ => String::new(),
@@ -135,20 +136,12 @@ fn render_header(frame: &mut Frame, app: &App, area: Rect) {
     let tabs = Tabs::new(tab_titles)
         .select(selected_idx)
         .style(Style::default().fg(Color::DarkGray))
-        .highlight_style(
-            Style::default()
-                .fg(Color::Red)
-                .add_modifier(Modifier::BOLD),
-        )
+        .highlight_style(Style::default().fg(Color::Red).add_modifier(Modifier::BOLD))
         .divider("│")
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(Span::styled(
-                    context_title,
-                    Style::default().fg(Color::Gray),
-                )),
-        );
+        .block(Block::default().borders(Borders::ALL).title(Span::styled(
+            context_title,
+            Style::default().fg(Color::Gray),
+        )));
 
     frame.render_widget(tabs, area);
 }
@@ -177,13 +170,19 @@ fn render_saved_sidebar(frame: &mut Frame, app: &App, area: Rect) {
     let is_selected = app.saved_channel_idx == 0;
     items.push(Line::from(vec![
         Span::styled(
-            if is_selected && focused { " ▶ " } else { "   " },
+            if is_selected && focused {
+                " ▶ "
+            } else {
+                "   "
+            },
             Style::default().fg(Color::Red),
         ),
         Span::styled(
             "Saved Videos",
             if is_selected {
-                Style::default().fg(Color::White).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::Gray)
             },
@@ -195,13 +194,19 @@ fn render_saved_sidebar(frame: &mut Frame, app: &App, area: Rect) {
         let is_selected = app.saved_channel_idx == i + 1;
         items.push(Line::from(vec![
             Span::styled(
-                if is_selected && focused { " ▶ " } else { "   " },
+                if is_selected && focused {
+                    " ▶ "
+                } else {
+                    "   "
+                },
                 Style::default().fg(Color::Red),
             ),
             Span::styled(
                 ch.name.as_str(),
                 if is_selected {
-                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(Color::DarkGray)
                 },
@@ -239,7 +244,7 @@ fn render_channel_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(10), // avatar area
-            Constraint::Min(5),    // info + description
+            Constraint::Min(5),     // info + description
         ])
         .split(inner);
 
@@ -275,12 +280,18 @@ fn render_channel_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
                                             path,
                                         }
                                     } else {
-                                        crate::app::ThumbnailEvent::Failed { video_id: id.clone() }
+                                        crate::app::ThumbnailEvent::Failed {
+                                            video_id: id.clone(),
+                                        }
                                     }
                                 }
-                                Err(_) => crate::app::ThumbnailEvent::Failed { video_id: id.clone() },
+                                Err(_) => crate::app::ThumbnailEvent::Failed {
+                                    video_id: id.clone(),
+                                },
                             },
-                            Err(_) => crate::app::ThumbnailEvent::Failed { video_id: id.clone() },
+                            Err(_) => crate::app::ThumbnailEvent::Failed {
+                                video_id: id.clone(),
+                            },
                         }
                     };
                     let _ = thumb_tx.send(result).await;
@@ -294,7 +305,8 @@ fn render_channel_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
             chunks[0].width.saturating_sub(2),
             chunks[0].height,
         );
-        app.thumbnails.render(avatar_id, avatar_area, frame.buffer_mut());
+        app.thumbnails
+            .render(avatar_id, avatar_area, frame.buffer_mut());
     }
 
     // Info section
@@ -311,14 +323,12 @@ fn render_channel_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     let desc_lines: Vec<&str> = desc.lines().take(max_desc_lines).collect();
     let short_desc = desc_lines.join("\n");
 
-    let mut lines = vec![
-        Line::from(Span::styled(
-            name,
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )),
-    ];
+    let mut lines = vec![Line::from(Span::styled(
+        name,
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    ))];
     if !handle.is_empty() {
         lines.push(Line::from(Span::styled(
             handle,
@@ -339,10 +349,7 @@ fn render_channel_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         )));
     }
 
-    frame.render_widget(
-        Paragraph::new(lines).wrap(Wrap { trim: false }),
-        chunks[1],
-    );
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), chunks[1]);
 }
 
 fn render_video_list(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -351,8 +358,7 @@ fn render_video_list(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(block, area);
 
     if app.loading {
-        let loading = Paragraph::new("Loading...")
-            .style(Style::default().fg(Color::Yellow));
+        let loading = Paragraph::new("Loading...").style(Style::default().fg(Color::Yellow));
         frame.render_widget(loading, inner);
         return;
     }
@@ -454,9 +460,12 @@ fn render_video_row(
                 thumb_area.width.saturating_sub(2),
                 thumb_area.height.saturating_sub(2),
             );
-            if !app.thumbnails.render(&video_id, thumb_inner, frame.buffer_mut()) {
-                let placeholder = Paragraph::new("  Loading...")
-                    .style(Style::default().fg(Color::DarkGray));
+            if !app
+                .thumbnails
+                .render(&video_id, thumb_inner, frame.buffer_mut())
+            {
+                let placeholder =
+                    Paragraph::new("  Loading...").style(Style::default().fg(Color::DarkGray));
                 frame.render_widget(placeholder, thumb_inner);
             }
         }
@@ -494,7 +503,9 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
         Span::styled("Player: ", Style::default().fg(Color::DarkGray)),
         Span::styled(
             app.player_mode.label(),
-            Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
         ),
         Span::styled(" ('p' to cycle)", Style::default().fg(Color::DarkGray)),
     ]);

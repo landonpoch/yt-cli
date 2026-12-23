@@ -21,7 +21,12 @@ pub fn render(frame: &mut Frame, area: Rect) {
         )),
         Line::from(""),
         Line::from(vec![
-            Span::styled("Enter", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "Enter",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::raw(" to confirm    "),
             Span::styled("Esc", Style::default().fg(Color::DarkGray)),
             Span::raw(" to cancel"),

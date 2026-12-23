@@ -58,11 +58,11 @@ fn parse_search_filters(query: &str) -> (String, Option<&'static str>) {
         (":hd", "EgIgAQ%3D%3D"),
         (":4k", "EgJwAQ%3D%3D"),
         (":live", "EgJAAQ%3D%3D"),
-        (":short", "EgIYAQ%3D%3D"),         // under 4 min
-        (":long", "EgIYAg%3D%3D"),           // over 20 min
-        (":newest", "CAISAhAB"),             // sort by upload date
-        (":views", "CAMSAhAB"),              // sort by view count
-        (":rating", "CAESAhAB"),             // sort by rating
+        (":short", "EgIYAQ%3D%3D"), // under 4 min
+        (":long", "EgIYAg%3D%3D"),  // over 20 min
+        (":newest", "CAISAhAB"),    // sort by upload date
+        (":views", "CAMSAhAB"),     // sort by view count
+        (":rating", "CAESAhAB"),    // sort by rating
     ];
 
     for (keyword, sp) in filters {
@@ -87,9 +87,7 @@ pub async fn search_videos(
     if let Some(sp) = sp_filter {
         // Use URL-based search with filter parameter
         let encoded_query = clean_query.replace(' ', "+");
-        let url = format!(
-            "https://www.youtube.com/results?search_query={encoded_query}&sp={sp}"
-        );
+        let url = format!("https://www.youtube.com/results?search_query={encoded_query}&sp={sp}");
         let end = count.to_string();
         cmd.args(["-J", "--flat-playlist", "--playlist-end", &end, &url]);
     } else {
@@ -244,7 +242,10 @@ pub async fn fetch_video_detail(
 }
 
 /// Resolve a @handle URL to a /channel/UCxxx URL by doing a minimal yt-dlp fetch.
-async fn resolve_handle_to_channel_url(handle_url: &str, browser: &Option<String>) -> Option<String> {
+async fn resolve_handle_to_channel_url(
+    handle_url: &str,
+    browser: &Option<String>,
+) -> Option<String> {
     let url = format!("{handle_url}/videos");
     let mut cmd = Command::new("yt-dlp");
     cmd.args(["-J", "--flat-playlist", "--playlist-end", "0", &url]);

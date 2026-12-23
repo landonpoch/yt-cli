@@ -153,7 +153,11 @@ fn parse_date_to_epoch(raw: &str) -> Option<i64> {
     // Days from year
     let mut days: i64 = 0;
     for year in 1970..y {
-        days += if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 366 } else { 365 };
+        days += if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
+            366
+        } else {
+            365
+        };
     }
     // Days from month
     let month_days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
@@ -174,14 +178,18 @@ impl VideoEntry {
         self.id
             .as_deref()
             .is_some_and(|id| id.starts_with("PL") || id.starts_with("UU") || id.starts_with("OL"))
-            || self.url.as_deref().is_some_and(|u| u.contains("playlist?list="))
+            || self
+                .url
+                .as_deref()
+                .is_some_and(|u| u.contains("playlist?list="))
     }
 
     pub fn is_channel(&self) -> bool {
-        self.id
-            .as_deref()
-            .is_some_and(|id| id.starts_with("UC"))
-            || self.url.as_deref().is_some_and(|u| u.contains("/channel/") || u.contains("/@"))
+        self.id.as_deref().is_some_and(|id| id.starts_with("UC"))
+            || self
+                .url
+                .as_deref()
+                .is_some_and(|u| u.contains("/channel/") || u.contains("/@"))
     }
 
     pub fn is_video(&self) -> bool {

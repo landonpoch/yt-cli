@@ -60,10 +60,7 @@ impl ThumbnailManager {
             _ => return false,
         };
 
-        let dyn_img = match ImageReader::open(&path)
-            .ok()
-            .and_then(|r| r.decode().ok())
-        {
+        let dyn_img = match ImageReader::open(&path).ok().and_then(|r| r.decode().ok()) {
             Some(img) => img,
             None => {
                 self.states

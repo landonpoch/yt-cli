@@ -13,7 +13,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3),  // header
+            Constraint::Length(3), // header
             Constraint::Min(10),   // detail content
             Constraint::Length(1), // status bar
         ])
@@ -32,12 +32,15 @@ fn render_header(frame: &mut Frame, app: &App, area: Rect) {
     let header = Paragraph::new(Line::from(vec![
         Span::styled(
             "yt-cli",
-            Style::default()
-                .fg(Color::Red)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
-        Span::styled(title, Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            title,
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
         Span::styled("  [Esc: back]", Style::default().fg(Color::Yellow)),
     ]))
     .block(Block::default().borders(Borders::ALL));
@@ -60,8 +63,8 @@ fn render_detail_content(frame: &mut Frame, app: &mut App, area: Rect) {
     };
 
     // Split into thumbnail + info (top) and description (bottom)
-    let has_thumb = app.thumbnails.has_picker()
-        && detail.id.as_deref().map_or(false, |id| !id.is_empty());
+    let has_thumb =
+        app.thumbnails.has_picker() && detail.id.as_deref().map_or(false, |id| !id.is_empty());
 
     let content_chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -93,7 +96,10 @@ fn render_detail_content(frame: &mut Frame, app: &mut App, area: Rect) {
                 thumb_area.width.saturating_sub(2),
                 thumb_area.height,
             );
-            if !app.thumbnails.render(video_id, thumb_inner, frame.buffer_mut()) {
+            if !app
+                .thumbnails
+                .render(video_id, thumb_inner, frame.buffer_mut())
+            {
                 let placeholder = Paragraph::new("  Loading thumbnail...")
                     .style(Style::default().fg(Color::DarkGray));
                 frame.render_widget(placeholder, thumb_inner);
@@ -133,7 +139,12 @@ fn render_detail_content(frame: &mut Frame, app: &mut App, area: Rect) {
     let mut meta_lines = vec![
         Line::from(""),
         Line::from(vec![
-            Span::styled(channel, Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                channel,
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
             if !subs.is_empty() {
                 Span::styled(format!("  ·  {subs}"), Style::default().fg(Color::DarkGray))
             } else {
@@ -151,7 +162,10 @@ fn render_detail_content(frame: &mut Frame, app: &mut App, area: Rect) {
         Line::from(vec![
             Span::styled(format!("📅  {date}"), Style::default().fg(Color::DarkGray)),
             if !comments.is_empty() {
-                Span::styled(format!("    💬  {comments}"), Style::default().fg(Color::DarkGray))
+                Span::styled(
+                    format!("    💬  {comments}"),
+                    Style::default().fg(Color::DarkGray),
+                )
             } else {
                 Span::raw("")
             },
