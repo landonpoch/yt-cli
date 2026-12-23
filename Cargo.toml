@@ -17,3 +17,5 @@ unicode-width = "0.2"
 ratatui-image = { version = "10.0.6", default-features = false, features = ["crossterm", "image-defaults", "tokio"] }
 image = "0.25"
 futures = "0.3.32"
+# In-app terminal player (our fork; library API on this branch).
+tplay = { git = "https://github.com/landonpoch/tplay", branch = "lmp/sextant-rendering" }

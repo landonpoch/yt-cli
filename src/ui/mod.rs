@@ -2,6 +2,7 @@ pub mod browse;
 pub mod confirm;
 pub mod detail;
 pub mod help;
+pub mod player;
 pub mod thumbnails;
 pub mod welcome;
 

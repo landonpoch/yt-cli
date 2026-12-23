@@ -3,10 +3,6 @@ use std::path::PathBuf;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Config {
-    /// Override path to tplay binary
-    #[serde(default)]
-    pub tplay_path: Option<String>,
-
     /// Override path to mpv binary
     #[serde(default)]
     pub mpv_path: Option<String>,
@@ -40,7 +36,6 @@ impl Config {
     /// Get the command name/path for a player
     pub fn player_cmd(&self, player: &str) -> String {
         match player {
-            "tplay" => self.tplay_path.clone().unwrap_or_else(|| "tplay".to_string()),
             "mpv" => self.mpv_path.clone().unwrap_or_else(|| "mpv".to_string()),
             "vlc" => self.vlc_path.clone().unwrap_or_else(|| "vlc".to_string()),
             other => other.to_string(),

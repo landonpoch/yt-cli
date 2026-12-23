@@ -13,7 +13,7 @@ const BINDINGS: &[(&str, &str)] = &[
     ("a", "Play all (playlist/queue from current)"),
     ("d", "Video details"),
     ("c", "Browse channel"),
-    ("p", "Cycle player (tplay/mpv/vlc)"),
+    ("p", "Cycle player (terminal/mpv/vlc)"),
     ("/ ", "Search"),
     ("l / →", "Next page"),
     ("h / ←", "Previous page"),
@@ -54,7 +54,11 @@ pub fn render(frame: &mut Frame, area: Rect) {
         Block::default()
             .borders(Borders::ALL)
             .title(" Keybindings ")
-            .title_style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD))
+            .title_style(
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )
             .border_style(Style::default().fg(Color::DarkGray)),
     );
 

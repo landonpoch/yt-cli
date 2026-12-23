@@ -2,6 +2,7 @@ mod app;
 mod config;
 mod data;
 mod event;
+mod playback;
 mod player;
 mod ui;
 
@@ -36,12 +37,8 @@ async fn main() -> Result<()> {
 
     // Handle --clear-cache before anything else
     if let Some(ref what) = args.clear_cache {
-        let cache_dir = dirs::cache_dir()
-            .unwrap_or_default()
-            .join("yt-cli");
-        let data_dir = dirs::data_dir()
-            .unwrap_or_default()
-            .join("yt-cli");
+        let cache_dir = dirs::cache_dir().unwrap_or_default().join("yt-cli");
+        let data_dir = dirs::data_dir().unwrap_or_default().join("yt-cli");
 
         match what.as_str() {
             "thumbnails" => {
@@ -73,13 +70,11 @@ async fn main() -> Result<()> {
     }
 
     // Check dependencies — use config paths if set, otherwise check PATH
-    let tplay_cmd = config.player_cmd("tplay");
     let mpv_cmd = config.player_cmd("mpv");
     let vlc_cmd = config.player_cmd("vlc");
 
-    let (has_ytdlp, has_tplay, has_mpv, has_vlc) = tokio::join!(
+    let (has_ytdlp, has_mpv, has_vlc) = tokio::join!(
         data::ytdlp::check_dependency("yt-dlp"),
-        check_player(&tplay_cmd),
         check_player(&mpv_cmd),
         check_player(&vlc_cmd),
     );
@@ -89,26 +84,24 @@ async fn main() -> Result<()> {
         std::process::exit(1);
     }
 
-    let mut available_players = Vec::new();
-    if has_tplay {
-        available_players.push(app::PlayerMode::Tplay);
-    }
+    // The built-in terminal player is always there; mpv and vlc are options.
+    let mut available_players = vec![app::PlayerMode::Terminal];
     if has_mpv {
         available_players.push(app::PlayerMode::Mpv);
     }
     if has_vlc {
         available_players.push(app::PlayerMode::Vlc);
     }
-    if available_players.is_empty() {
-        eprintln!("Error: No video player found. Install at least one of: tplay, mpv, vlc");
-        eprintln!("Or set a custom path in {}", config::Config::config_path().display());
-        std::process::exit(1);
-    }
-
     // Query terminal image capabilities BEFORE entering alternate screen
     let picker = ratatui_image::picker::Picker::from_query_stdio().ok();
 
-    let mut app = app::App::new(args.results, picker, args.browser, available_players, config)?;
+    let mut app = app::App::new(
+        args.results,
+        picker,
+        args.browser,
+        available_players,
+        config,
+    )?;
     let mut terminal = ratatui::init();
 
     // If a query was provided via CLI, trigger search immediately
