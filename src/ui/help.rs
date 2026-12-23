@@ -19,6 +19,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("1 … 5", "Jump to a tab"),
             ("/", "Search"),
             ("Esc", "Back / close"),
+            ("Mouse", "Click select, double-click play, wheel move"),
         ],
     ),
     (

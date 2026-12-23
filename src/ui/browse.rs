@@ -8,7 +8,7 @@ use ratatui::{
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, BrowseContext, Tab};
+use crate::app::{App, BrowseContext, Hit, HitArea, Tab};
 use crate::ui;
 use crate::ui::theme;
 
@@ -65,7 +65,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     render_status_bar(frame, app, chunks[2]);
 }
 
-fn render_header(frame: &mut Frame, app: &App, area: Rect) {
+fn render_header(frame: &mut Frame, app: &mut App, area: Rect) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(1), Constraint::Length(1)])
@@ -167,6 +167,20 @@ fn render_header(frame: &mut Frame, app: &App, area: Rect) {
         if active {
             underline = Some((x, UnicodeWidthStr::width(label.as_str())));
         }
+        let hit = if in_channel {
+            Hit::ChannelTab(i)
+        } else {
+            Hit::Tab(i + 1)
+        };
+        app.hits.push(HitArea {
+            area: Rect::new(
+                rows[0].x + x as u16,
+                rows[0].y,
+                UnicodeWidthStr::width(label.as_str()) as u16,
+                2,
+            ),
+            hit,
+        });
         spans.push(Span::styled(label.clone(), style));
         spans.push(Span::raw("    "));
         x += UnicodeWidthStr::width(label.as_str()) + 4;
@@ -228,7 +242,7 @@ fn truncate(text: &str, width: usize) -> String {
     out
 }
 
-fn render_saved_sidebar(frame: &mut Frame, app: &App, area: Rect) {
+fn render_saved_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     let channels = app.cache.load_saved_channels();
     let focused = !app.saved_focus_right;
 
@@ -271,6 +285,17 @@ fn render_saved_sidebar(frame: &mut Frame, app: &App, area: Rect) {
         }
     };
 
+    // Click targets: "Saved videos" is line 1, the channels from line 4.
+    app.hits.push(HitArea {
+        area: Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        hit: Hit::SavedEntry(0),
+    });
+    for i in 0..channels.len() {
+        app.hits.push(HitArea {
+            area: Rect::new(inner.x, inner.y + 4 + i as u16, inner.width, 1),
+            hit: Hit::SavedEntry(i + 1),
+        });
+    }
     let mut items: Vec<Line> = vec![
         heading("Library"),
         entry("Saved videos", app.saved_channel_idx == 0),
@@ -477,6 +502,10 @@ fn render_video_list(frame: &mut Frame, app: &mut App, area: Rect) {
         }
 
         let row_area = Rect::new(inner.x, y, inner.width, row_height);
+        app.hits.push(HitArea {
+            area: row_area,
+            hit: Hit::Row(video_idx),
+        });
         let is_selected = video_idx == app.selected_index;
 
         render_video_row(

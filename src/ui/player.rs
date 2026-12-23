@@ -13,7 +13,7 @@ use ratatui::{
 };
 use tplay::State;
 
-use crate::app::App;
+use crate::app::{App, Hit, HitArea};
 use crate::playback::{self, NowPlaying};
 
 use crate::ui::theme::{ACCENT, DIM, FAINT, INFO, SURFACE as POPUP_BG, TEXT, WARN};
@@ -78,11 +78,12 @@ const HELP: &[(&str, &str)] = &[
     ("f", "Fullscreen"),
     ("?", "This help"),
     ("q / Esc", "Back to browsing"),
+    ("Mouse", "Bar: seek · video: pause · wheel: volume"),
 ];
 
 /// Where the help popup goes (it is drawn over the video).
 pub fn help_area(area: Rect) -> Rect {
-    let width = 54.min(area.width);
+    let width = 60.min(area.width);
     let height = (HELP.len() as u16 + 2).min(area.height);
     Rect::new(
         area.x + (area.width - width) / 2,
@@ -102,19 +103,28 @@ pub fn help_rect(area: Rect) -> tplay::Rect {
     }
 }
 
-pub fn render(frame: &mut Frame, app: &App, area: Rect) {
+pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     let Some(np) = app.now_playing.as_ref() else {
         return;
     };
     let a = areas(area, np.fullscreen);
+    let mut hits = vec![HitArea {
+        area: a.video,
+        hit: Hit::Video,
+    }];
     if !np.fullscreen {
         render_header(frame, np, a.header);
-        render_progress(frame, np, a.progress);
+        let bar = render_progress(frame, np, a.progress, app.drag_seek);
+        hits.push(HitArea {
+            area: bar,
+            hit: Hit::Progress,
+        });
         render_controls(frame, np, a.controls);
     }
     if app.player_help {
         render_help(frame, area);
     }
+    app.hits.extend(hits);
 }
 
 fn render_header(frame: &mut Frame, np: &NowPlaying, area: Rect) {
@@ -161,17 +171,25 @@ fn clock(d: Duration) -> String {
     }
 }
 
-fn render_progress(frame: &mut Frame, np: &NowPlaying, area: Rect) {
-    let position = clock(np.status.position);
-    let (total, fraction) = match np.status.duration {
-        Some(d) if !d.is_zero() => (
-            clock(d),
-            (np.status.position.as_secs_f64() / d.as_secs_f64()).clamp(0.0, 1.0),
-        ),
-        _ => ("LIVE".to_string(), 0.0),
+/// Draws the progress bar and returns the bar's own area (for clicks).
+/// While the viewer drags along it, `dragging` (0.0..1.0) is shown instead
+/// of the playing position.
+fn render_progress(frame: &mut Frame, np: &NowPlaying, area: Rect, dragging: Option<f64>) -> Rect {
+    let duration = np.status.duration.filter(|d| !d.is_zero());
+    let shown = match (dragging, duration) {
+        (Some(f), Some(d)) => Duration::from_secs_f64(d.as_secs_f64() * f),
+        _ => np.status.position,
     };
-    let left = format!(" {position} ");
+    let (total, fraction) = match duration {
+        Some(d) => (
+            clock(d),
+            (shown.as_secs_f64() / d.as_secs_f64()).clamp(0.0, 1.0),
+        ),
+        None => ("LIVE".to_string(), 0.0),
+    };
+    let left = format!(" {} ", clock(shown));
     let right = format!(" {total} ");
+    let left_width = left.len();
     let bar_width = (area.width as usize).saturating_sub(left.len() + right.len());
     let filled = ((bar_width as f64) * fraction).round() as usize;
     let filled = filled.min(bar_width.saturating_sub(1));
@@ -189,6 +207,7 @@ fn render_progress(frame: &mut Frame, np: &NowPlaying, area: Rect) {
         Span::styled(right, Style::default().fg(DIM)),
     ]);
     frame.render_widget(Paragraph::new(line), area);
+    Rect::new(area.x + left_width as u16, area.y, bar_width as u16, 1)
 }
 
 fn render_controls(frame: &mut Frame, np: &NowPlaying, area: Rect) {

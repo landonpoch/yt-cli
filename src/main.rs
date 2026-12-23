@@ -103,6 +103,8 @@ async fn main() -> Result<()> {
         config,
     )?;
     let mut terminal = ratatui::init();
+    // Clicks and the wheel (hold Shift, or Option in some terminals, to select text).
+    crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)?;
 
     // If a query was provided via CLI, trigger search immediately
     if let Some(query) = args.query {
@@ -111,6 +113,7 @@ async fn main() -> Result<()> {
     }
 
     let result = app.run(&mut terminal).await;
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
     ratatui::restore();
     print!("\x1b[2J\x1b[H");
     result

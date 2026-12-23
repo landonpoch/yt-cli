@@ -42,6 +42,29 @@ impl PlayerMode {
     }
 }
 
+/// What's under a screen position, recorded while drawing so mouse clicks
+/// can be matched to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    /// A root tab, by position (1-based, as its number key).
+    Tab(usize),
+    /// A channel's tab: 0 videos, 1 playlists, 2 shorts.
+    ChannelTab(usize),
+    /// A video in the list, by index.
+    Row(usize),
+    /// An entry of the Saved tab's sidebar (0: saved videos, then channels).
+    SavedEntry(usize),
+    /// The player's progress bar.
+    Progress,
+    /// The video itself.
+    Video,
+}
+
+pub struct HitArea {
+    pub area: ratatui::layout::Rect,
+    pub hit: Hit,
+}
+
 pub enum ThumbnailEvent {
     Downloaded {
         video_id: String,
@@ -216,6 +239,12 @@ pub struct App {
     pub config: crate::config::Config,
     /// The video playing in the TUI, and its queue.
     pub now_playing: Option<NowPlaying>,
+    /// Clickable areas of the last frame drawn.
+    pub hits: Vec<HitArea>,
+    /// The last click (when, and on what), to tell double clicks.
+    last_click: Option<(std::time::Instant, Hit)>,
+    /// Dragging along the progress bar: where it would seek to.
+    pub drag_seek: Option<f64>,
     /// The player's key help is open (drawn over the video).
     pub player_help: bool,
     /// Where to go back to when playback ends.
@@ -273,6 +302,9 @@ impl App {
             browser,
             config,
             now_playing: None,
+            hits: Vec::new(),
+            last_click: None,
+            drag_seek: None,
             player_help: false,
             return_screen: Screen::Browse,
             repaint: false,
@@ -304,6 +336,8 @@ impl App {
                 if self.repaint {
                     clear_screen(terminal)?;
                 }
+                // Recorded afresh by this frame's drawing.
+                self.hits.clear();
                 terminal.draw(|frame| {
                     let area = frame.area();
                     match self.screen {
@@ -355,6 +389,9 @@ impl App {
     }
 
     async fn handle_event(&mut self, event: Event, terminal: &mut DefaultTerminal) -> Result<()> {
+        if let Event::Mouse(mouse) = event {
+            return self.handle_mouse(mouse, terminal).await;
+        }
         if let Event::Resize(..) = event {
             // The font may have changed size: thumbnails are re-encoded for it.
             if self.thumbnails.refresh_font_size() {
@@ -1535,6 +1572,163 @@ impl App {
         }
 
         Ok(())
+    }
+
+    /// Mouse: clicks on what the last frame drew there, and the wheel.
+    async fn handle_mouse(
+        &mut self,
+        mouse: crossterm::event::MouseEvent,
+        terminal: &mut DefaultTerminal,
+    ) -> Result<()> {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let (col, row) = (mouse.column, mouse.row);
+        let hit = self
+            .hits
+            .iter()
+            .rev()
+            .find(|h| h.area.contains(ratatui::layout::Position::new(col, row)))
+            .map(|h| h.hit);
+        let click = mouse.kind == MouseEventKind::Down(MouseButton::Left);
+
+        // A click anywhere closes a popup.
+        if click {
+            if self.show_quit_confirm {
+                self.show_quit_confirm = false;
+                return Ok(());
+            }
+            if self.show_help {
+                self.show_help = false;
+                return Ok(());
+            }
+            if self.player_help {
+                self.player_help = false;
+                self.help_closed = true;
+                return Ok(());
+            }
+        }
+
+        match self.screen {
+            Screen::Player => self.handle_player_mouse(mouse.kind, hit, col),
+            Screen::Detail => match mouse.kind {
+                MouseEventKind::ScrollDown => {
+                    self.handle_detail_input(KeyCode::Down, KeyModifiers::NONE, terminal)
+                        .await?
+                }
+                MouseEventKind::ScrollUp => {
+                    self.handle_detail_input(KeyCode::Up, KeyModifiers::NONE, terminal)
+                        .await?
+                }
+                _ => {}
+            },
+            Screen::Browse if !self.search_active => match (mouse.kind, hit) {
+                (MouseEventKind::ScrollDown, _) => {
+                    self.handle_normal_input(KeyCode::Down, KeyModifiers::NONE, terminal)
+                        .await?
+                }
+                (MouseEventKind::ScrollUp, _) => {
+                    self.handle_normal_input(KeyCode::Up, KeyModifiers::NONE, terminal)
+                        .await?
+                }
+                (_, Some(Hit::Tab(n))) if click => {
+                    let digit = char::from_digit(n as u32, 10).unwrap_or('1');
+                    self.handle_normal_input(KeyCode::Char(digit), KeyModifiers::NONE, terminal)
+                        .await?
+                }
+                (_, Some(Hit::ChannelTab(i))) if click => {
+                    let tab = [
+                        ChannelTab::Videos,
+                        ChannelTab::Playlists,
+                        ChannelTab::Shorts,
+                    ];
+                    if let Some(tab) = tab.get(i) {
+                        self.set_channel_tab(*tab);
+                    }
+                }
+                (_, Some(Hit::Row(i))) if click => {
+                    // Click selects; a second click on it plays (or opens).
+                    let double = self.is_double_click(Hit::Row(i));
+                    self.saved_focus_right = true;
+                    self.selected_index = i;
+                    if double {
+                        self.handle_normal_input(KeyCode::Enter, KeyModifiers::NONE, terminal)
+                            .await?;
+                    }
+                }
+                (_, Some(Hit::SavedEntry(i))) if click => {
+                    self.saved_focus_right = false;
+                    self.saved_channel_idx = i;
+                    self.load_saved_selection();
+                }
+                _ => {}
+            },
+            Screen::Browse => {}
+        }
+        Ok(())
+    }
+
+    /// Whether a click on `hit` follows another one on it closely enough to
+    /// count as a double click.
+    fn is_double_click(&mut self, hit: Hit) -> bool {
+        let now = std::time::Instant::now();
+        let double = matches!(self.last_click, Some((at, last)) if last == hit
+            && now.duration_since(at) < Duration::from_millis(400));
+        self.last_click = if double { None } else { Some((now, hit)) };
+        double
+    }
+
+    /// Mouse in the player: the progress bar seeks (on release, so
+    /// dragging doesn't seek a stream on every step), the video pauses (a
+    /// double click goes fullscreen), the wheel sets the volume.
+    fn handle_player_mouse(
+        &mut self,
+        kind: crossterm::event::MouseEventKind,
+        hit: Option<Hit>,
+        col: u16,
+    ) {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let bar = self
+            .hits
+            .iter()
+            .find(|h| h.hit == Hit::Progress)
+            .map(|h| h.area);
+        let fraction_at = |col: u16| {
+            bar.map(|b| {
+                (f64::from(col.saturating_sub(b.x)) / f64::from(b.width.max(1))).clamp(0.0, 1.0)
+            })
+        };
+        let double = if kind == MouseEventKind::Down(MouseButton::Left) && hit == Some(Hit::Video) {
+            self.is_double_click(Hit::Video)
+        } else {
+            false
+        };
+        let Some(np) = self.now_playing.as_mut() else {
+            return;
+        };
+        match (kind, hit) {
+            (MouseEventKind::ScrollUp, _) => np.change_volume(5.0),
+            (MouseEventKind::ScrollDown, _) => np.change_volume(-5.0),
+            (MouseEventKind::Down(MouseButton::Left), Some(Hit::Progress)) => {
+                self.drag_seek = fraction_at(col);
+            }
+            (MouseEventKind::Drag(MouseButton::Left), _) if self.drag_seek.is_some() => {
+                self.drag_seek = fraction_at(col);
+            }
+            (MouseEventKind::Up(MouseButton::Left), _) => {
+                if let Some(fraction) = self.drag_seek.take() {
+                    np.seek_to_fraction(fraction);
+                }
+            }
+            (MouseEventKind::Down(MouseButton::Left), Some(Hit::Video)) => {
+                if double {
+                    // The first click paused; undo that, and go fullscreen.
+                    np.toggle_pause();
+                    np.fullscreen = !np.fullscreen;
+                } else {
+                    np.toggle_pause();
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The playable videos of the current list from `start` on, and the
