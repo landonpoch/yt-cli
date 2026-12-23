@@ -22,6 +22,14 @@ pub struct ThumbnailManager {
 }
 
 impl ThumbnailManager {
+    /// Whether the terminal shows images with the kitty graphics protocol
+    /// (kitty, Ghostty, WezTerm), which tplay's pixel mode uses.
+    pub fn supports_pixels(&self) -> bool {
+        self.picker
+            .as_ref()
+            .is_some_and(|p| p.protocol_type() == ratatui_image::picker::ProtocolType::Kitty)
+    }
+
     pub fn with_picker(picker: Option<Picker>) -> Self {
         Self {
             picker,

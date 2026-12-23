@@ -4,7 +4,70 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use tplay::{Options, Player, Rect, State, Status};
+
+/// How videos are drawn, remembered between videos and between runs
+/// (in ~/.config/yt-cli/player.json).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DisplaySettings {
+    /// The display mode (a character set, or pixels).
+    pub mode: u32,
+    /// The character mode to go back to from pixels.
+    pub text_mode: u32,
+    pub gray: bool,
+}
+
+impl Default for DisplaySettings {
+    fn default() -> Self {
+        Self {
+            mode: MODE_SEXTANT,
+            text_mode: MODE_SEXTANT,
+            gray: false,
+        }
+    }
+}
+
+impl DisplaySettings {
+    fn path() -> std::path::PathBuf {
+        crate::config::Config::config_path().with_file_name("player.json")
+    }
+
+    /// The saved settings, or the defaults (sextants) when there are none.
+    pub fn load() -> Self {
+        let saved: Self = std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let text_mode = if saved.text_mode <= 9 {
+            saved.text_mode
+        } else {
+            MODE_SEXTANT
+        };
+        let mode = if saved.mode <= 9 || saved.mode == MODE_PIXELS {
+            saved.mode
+        } else {
+            text_mode
+        };
+        Self {
+            mode,
+            text_mode,
+            gray: saved.gray,
+        }
+    }
+
+    /// Saves the settings (best effort: playback goes on if it can't).
+    pub fn save(&self) {
+        let path = Self::path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(path, json);
+        }
+    }
+}
 
 /// One video in the play queue.
 #[derive(Clone, Debug)]
@@ -47,6 +110,8 @@ pub struct NowPlaying {
     /// The text mode to go back to from pixels.
     text_mode: u32,
     pub gray: bool,
+    /// Whether the terminal can show pixels (kitty graphics protocol).
+    pixels_supported: bool,
     /// A short message for the transport bar ("Volume 80%"), and when it goes.
     pub flash: Option<(String, Instant)>,
     browser: Option<String>,
@@ -59,9 +124,16 @@ impl NowPlaying {
         index: usize,
         browser: Option<String>,
         viewport: Rect,
+        settings: DisplaySettings,
+        pixels_supported: bool,
     ) -> Self {
-        let mode = MODE_SEXTANT;
-        let player = Self::spawn(&queue[index], &browser, viewport, mode, false);
+        // Pixels saved in a terminal that has them: here, the character mode.
+        let mode = if settings.mode == MODE_PIXELS && !pixels_supported {
+            settings.text_mode
+        } else {
+            settings.mode
+        };
+        let player = Self::spawn(&queue[index], &browser, viewport, mode, settings.gray);
         let status = player.status();
         Self {
             queue,
@@ -72,8 +144,9 @@ impl NowPlaying {
             volume: 100.0,
             muted: false,
             mode,
-            text_mode: mode,
-            gray: false,
+            text_mode: settings.text_mode,
+            gray: settings.gray,
+            pixels_supported,
             flash: None,
             browser,
             viewport,
@@ -214,6 +287,10 @@ impl NowPlaying {
 
     /// Real pixels on or off (back to the last text mode).
     pub fn toggle_pixels(&mut self) {
+        if !self.pixels_supported && self.mode != MODE_PIXELS {
+            self.say("Pixels need kitty, Ghostty or WezTerm");
+            return;
+        }
         let mode = if self.mode == MODE_PIXELS {
             self.text_mode
         } else {
@@ -229,12 +306,23 @@ impl NowPlaying {
         self.mode = mode;
         self.player.set_mode(mode);
         self.say(format!("Display: {}", mode_label(mode)));
+        self.save_settings();
     }
 
     pub fn toggle_gray(&mut self) {
         self.gray = !self.gray;
         self.player.set_gray(self.gray);
         self.say(if self.gray { "Grayscale" } else { "Color" });
+        self.save_settings();
+    }
+
+    fn save_settings(&self) {
+        DisplaySettings {
+            mode: self.mode,
+            text_mode: self.text_mode,
+            gray: self.gray,
+        }
+        .save();
     }
 
     pub fn stop(&self) {

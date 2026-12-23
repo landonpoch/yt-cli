@@ -1740,6 +1740,8 @@ impl App {
             index,
             self.browser.clone(),
             ui::player::video_rect(area, false),
+            crate::playback::DisplaySettings::load(),
+            self.thumbnails.supports_pixels(),
         ));
         self.repaint = true;
         Ok(())
