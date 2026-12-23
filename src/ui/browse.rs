@@ -454,11 +454,15 @@ fn render_video_list(frame: &mut Frame, app: &mut App, area: Rect) {
     let has_thumbnails = app.thumbnails.has_picker();
     let video_count = app.videos.len();
 
-    let scroll_offset = if app.selected_index >= visible_count {
-        app.selected_index - visible_count + 1
-    } else {
-        0
-    };
+    // Scroll only when the selection would leave the screen, and remember
+    // where the list is scrolled to: moving back up then walks to the top
+    // of the screen before the list moves.
+    let visible_count = visible_count.max(1);
+    let mut scroll_offset = app.list_scroll.min(app.selected_index);
+    if app.selected_index >= scroll_offset + visible_count {
+        scroll_offset = app.selected_index + 1 - visible_count;
+    }
+    app.list_scroll = scroll_offset;
 
     let indices: Vec<(usize, usize)> = (scroll_offset..)
         .take(visible_count)

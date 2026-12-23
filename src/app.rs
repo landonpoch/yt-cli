@@ -185,6 +185,9 @@ impl BrowseContext {
 pub struct App {
     pub videos: Vec<VideoEntry>,
     pub selected_index: usize,
+    /// First video shown in the list (the list scrolls only to keep the
+    /// selection on screen).
+    pub list_scroll: usize,
     pub search_input: String,
     pub search_active: bool,
     pub loading: bool,
@@ -244,6 +247,7 @@ impl App {
         Ok(Self {
             videos: Vec::new(),
             selected_index: 0,
+            list_scroll: 0,
             search_input: String::new(),
             search_active: false,
             loading: false,
