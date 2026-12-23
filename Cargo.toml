@@ -14,6 +14,10 @@ clap = { version = "4", features = ["derive"] }
 color-eyre = "0.6"
 dirs = "6.0"
 unicode-width = "0.2"
+# Pinned: ratatui-core 0.1.2 changed its screen diff to re-send the cells after a
+# wide character, which erases kitty-protocol thumbnails (each image row is one
+# cell holding a long placeholder string) and paints a dark block beside them.
+ratatui-core = "=0.1.0"
 ratatui-image = { version = "10.0.6", default-features = false, features = ["crossterm", "image-defaults", "tokio"] }
 image = "0.25"
 futures = "0.3.32"
