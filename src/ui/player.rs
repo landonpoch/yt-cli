@@ -73,6 +73,7 @@ const HELP: &[(&str, &str)] = &[
     ("m", "Mute"),
     ("n / p", "Next / previous video"),
     ("3 / 4 / 5", "Blocks / half blocks / sextants"),
+    ("v", "Real pixels on / off (kitty, Ghostty)"),
     ("g", "Grayscale"),
     ("f", "Fullscreen"),
     ("?", "This help"),

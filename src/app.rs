@@ -1648,6 +1648,7 @@ impl App {
             KeyCode::Char('n') => np.next(),
             KeyCode::Char('p') => np.previous(),
             KeyCode::Char('g') => np.toggle_gray(),
+            KeyCode::Char('v') => np.toggle_pixels(),
             KeyCode::Char('f') => np.fullscreen = !np.fullscreen,
             KeyCode::Char(digit @ '0'..='9') => np.set_mode(digit as u32 - '0' as u32),
             // Shift+1 to Shift+9: jump to 10% .. 90%.

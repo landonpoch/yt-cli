@@ -18,12 +18,15 @@ pub struct QueueItem {
 pub const MODE_FULL_BLOCK: u32 = tplay::modes::FULL_BLOCK;
 pub const MODE_HALF_BLOCK: u32 = tplay::modes::HALF_BLOCK;
 pub const MODE_SEXTANT: u32 = tplay::modes::SEXTANT;
+/// Real pixels (kitty graphics protocol; experimental).
+pub const MODE_PIXELS: u32 = tplay::modes::PIXELS;
 
 pub fn mode_label(mode: u32) -> &'static str {
     match mode {
         MODE_FULL_BLOCK => "blocks",
         MODE_HALF_BLOCK => "half blocks",
         MODE_SEXTANT => "sextants",
+        MODE_PIXELS => "pixels",
         0 => "ascii",
         _ => "ascii",
     }
@@ -41,6 +44,8 @@ pub struct NowPlaying {
     pub volume: f64,
     pub muted: bool,
     pub mode: u32,
+    /// The text mode to go back to from pixels.
+    text_mode: u32,
     pub gray: bool,
     /// A short message for the transport bar ("Volume 80%"), and when it goes.
     pub flash: Option<(String, Instant)>,
@@ -67,6 +72,7 @@ impl NowPlaying {
             volume: 100.0,
             muted: false,
             mode,
+            text_mode: mode,
             gray: false,
             flash: None,
             browser,
@@ -206,7 +212,20 @@ impl NowPlaying {
         self.say(if self.muted { "Muted" } else { "Sound on" });
     }
 
+    /// Real pixels on or off (back to the last text mode).
+    pub fn toggle_pixels(&mut self) {
+        let mode = if self.mode == MODE_PIXELS {
+            self.text_mode
+        } else {
+            MODE_PIXELS
+        };
+        self.set_mode(mode);
+    }
+
     pub fn set_mode(&mut self, mode: u32) {
+        if mode != MODE_PIXELS {
+            self.text_mode = mode;
+        }
         self.mode = mode;
         self.player.set_mode(mode);
         self.say(format!("Display: {}", mode_label(mode)));

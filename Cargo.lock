@@ -3783,17 +3783,20 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 [[package]]
 name = "tplay"
 version = "0.10.0"
-source = "git+https://github.com/landonpoch/tplay?branch=lmp%2Fsextant-rendering#76f0978d64d948637a9635335d445174222d30bb"
+source = "git+https://github.com/landonpoch/tplay?branch=lmp%2Fsextant-rendering#b3293e5d73506fbdceaddb9c4695b11bb1f50469"
 dependencies = [
+ "base64 0.22.1",
  "clap",
  "crossbeam-channel",
  "crossterm 0.28.1",
  "either",
  "fast_image_resize",
  "ffmpeg-next",
+ "flate2",
  "gif 0.13.3",
  "gif-dispose",
  "image",
+ "libc",
  "libmpv2",
  "libwebp-sys",
  "num",
