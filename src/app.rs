@@ -1424,10 +1424,10 @@ impl App {
                 continue;
             }
 
-            let thumb_url = match video.best_thumbnail_url() {
-                Some(url) => url,
-                None => continue,
-            };
+            let urls = video.thumbnail_urls();
+            if urls.is_empty() {
+                continue;
+            }
 
             self.thumbnails.mark_fetching(&video_id);
 
@@ -1435,41 +1435,40 @@ impl App {
             let cache_thumb_dir = self.cache.thumbnail_dir.clone();
 
             tokio::spawn(async move {
-                let path = cache_thumb_dir.join(format!("{video_id}.jpg"));
+                // ".hd": the larger thumbnails, kept apart from older small copies.
+                let path = cache_thumb_dir.join(format!("{video_id}.hd.jpg"));
                 // Check cache — reject files under 2KB (likely generic placeholder icons)
                 let cached_ok = path.exists()
                     && tokio::fs::metadata(&path)
                         .await
                         .map(|m| m.len() > 2048)
                         .unwrap_or(false);
-                let result = if cached_ok {
+                let mut downloaded = cached_ok;
+                if !cached_ok {
+                    for url in urls {
+                        let Ok(resp) = reqwest::get(&url).await else {
+                            continue;
+                        };
+                        if !resp.status().is_success() {
+                            continue;
+                        }
+                        let Ok(bytes) = resp.bytes().await else {
+                            continue;
+                        };
+                        if bytes.len() > 2048 && tokio::fs::write(&path, &bytes).await.is_ok() {
+                            downloaded = true;
+                            break;
+                        }
+                    }
+                }
+                let result = if downloaded {
                     ThumbnailEvent::Downloaded {
                         video_id: video_id.clone(),
                         path,
                     }
                 } else {
-                    let url = thumb_url;
-                    match reqwest::get(&url).await {
-                        Ok(resp) => match resp.bytes().await {
-                            Ok(bytes) => {
-                                if tokio::fs::write(&path, &bytes).await.is_ok() {
-                                    ThumbnailEvent::Downloaded {
-                                        video_id: video_id.clone(),
-                                        path,
-                                    }
-                                } else {
-                                    ThumbnailEvent::Failed {
-                                        video_id: video_id.clone(),
-                                    }
-                                }
-                            }
-                            Err(_) => ThumbnailEvent::Failed {
-                                video_id: video_id.clone(),
-                            },
-                        },
-                        Err(_) => ThumbnailEvent::Failed {
-                            video_id: video_id.clone(),
-                        },
+                    ThumbnailEvent::Failed {
+                        video_id: video_id.clone(),
                     }
                 };
                 let _ = thumb_tx.send(result).await;

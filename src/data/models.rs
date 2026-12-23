@@ -259,14 +259,25 @@ impl VideoEntry {
     }
 
     /// Get the best thumbnail URL
-    pub fn best_thumbnail_url(&self) -> Option<String> {
-        // For regular videos, use the deterministic i.ytimg.com URL
+    /// Thumbnail URLs to try, best first. Videos: the 1280x720 one (not
+    /// every video has it), then the 320x180 one every video has.
+    pub fn thumbnail_urls(&self) -> Vec<String> {
         if self.is_video() {
             return self
                 .id
                 .as_deref()
-                .map(|id| format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"));
+                .map(|id| {
+                    vec![
+                        format!("https://i.ytimg.com/vi/{id}/maxresdefault.jpg"),
+                        format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"),
+                    ]
+                })
+                .unwrap_or_default();
         }
+        self.playlist_or_channel_thumbnail().into_iter().collect()
+    }
+
+    fn playlist_or_channel_thumbnail(&self) -> Option<String> {
         // For playlists and channels, extract from embedded thumbnails array
         self.thumbnails
             .as_ref()

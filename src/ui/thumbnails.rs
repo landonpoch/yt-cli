@@ -5,9 +5,9 @@ use image::ImageReader;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::widgets::StatefulWidget;
-use ratatui_image::Resize;
 use ratatui_image::picker::Picker;
 use ratatui_image::protocol::StatefulProtocol;
+use ratatui_image::{FilterType, Resize};
 
 pub enum ThumbnailState {
     Fetching,
@@ -84,7 +84,10 @@ impl ThumbnailManager {
 
         match state {
             ThumbnailState::Ready(proto) => {
-                let widget = ratatui_image::StatefulImage::new().resize(Resize::Fit(None));
+                // Scale (unlike Fit) also enlarges, so the picture fills its
+                // space at any font size; smooth filtering keeps it clean.
+                let widget = ratatui_image::StatefulImage::new()
+                    .resize(Resize::Scale(Some(FilterType::Triangle)));
                 widget.render(area, buf, proto);
                 true
             }
