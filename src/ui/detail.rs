@@ -70,8 +70,9 @@ fn render_detail_content(frame: &mut Frame, app: &mut App, area: Rect) {
     let has_thumb =
         app.thumbnails.has_picker() && detail.id.as_deref().map_or(false, |id| !id.is_empty());
 
-    // The thumbnail takes about 40% of the height, at 16:9 for the font.
-    let thumb_rows = (inner.height * 2 / 5).max(8);
+    // A fixed number of text lines tall (it grows with the font), at
+    // 16:9 for the character shape.
+    let thumb_rows = 14.min(inner.height.saturating_sub(5)).max(6);
     let thumb_cols =
         (ui::picture_columns(thumb_rows, app.thumbnails.font_size()) + 2).min(inner.width / 2);
     let content_chunks = Layout::default()

@@ -12,13 +12,15 @@ use crate::app::{App, BrowseContext, Tab};
 use crate::ui;
 use crate::ui::theme;
 
-/// Row height and thumbnail width (in cells) for a list in `area`: about
-/// five videos on screen, each thumbnail as tall as its row allows at
-/// YouTube's 16:9, using the terminal's character size in pixels so the
-/// picture keeps its shape at any font size.
+/// Rows per video in the list, in lines of text: thumbnails grow and
+/// shrink with the font, like the text beside them.
+const ROW_HEIGHT: u16 = 8;
+
+/// Row height and thumbnail width (in cells) for a list in `area`: a 16:9
+/// thumbnail as tall as the row allows, its width worked out from the
+/// terminal's character size in pixels so the picture keeps its shape.
 fn list_geometry(area: Rect, font: Option<(u16, u16)>) -> (u16, u16) {
-    // A fifth of the height each, whatever the font size.
-    let row_height = (area.height / 5).max(6);
+    let row_height = ROW_HEIGHT.min(area.height.max(6));
     // + 2 columns of margin on the left, 1 on the right.
     let thumb_width = (ui::picture_columns(row_height - 2, font) + 3).min(area.width / 2);
     (row_height, thumb_width)
