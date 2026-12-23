@@ -70,10 +70,14 @@ fn render_detail_content(frame: &mut Frame, app: &mut App, area: Rect) {
     let has_thumb =
         app.thumbnails.has_picker() && detail.id.as_deref().map_or(false, |id| !id.is_empty());
 
+    // The thumbnail takes about 40% of the height, at 16:9 for the font.
+    let thumb_rows = (inner.height * 2 / 5).max(8);
+    let thumb_cols =
+        (ui::picture_columns(thumb_rows, app.thumbnails.font_size()) + 2).min(inner.width / 2);
     let content_chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(if has_thumb { 10 } else { 6 }),
+            Constraint::Length(if has_thumb { thumb_rows } else { 6 }),
             Constraint::Min(5),
         ])
         .split(inner);
@@ -83,7 +87,7 @@ fn render_detail_content(frame: &mut Frame, app: &mut App, area: Rect) {
     let (thumb_area, meta_area) = if has_thumb {
         let h_chunks = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(30), Constraint::Min(20)])
+            .constraints([Constraint::Length(thumb_cols), Constraint::Min(20)])
             .split(top);
         (Some(h_chunks[0]), h_chunks[1])
     } else {

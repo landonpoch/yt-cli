@@ -12,8 +12,17 @@ use crate::app::{App, BrowseContext, Tab};
 use crate::ui;
 use crate::ui::theme;
 
-const ROW_HEIGHT: u16 = 7;
-const THUMB_WIDTH: u16 = 24;
+/// Row height and thumbnail width (in cells) for a list in `area`: about
+/// five videos on screen, each thumbnail as tall as its row allows at
+/// YouTube's 16:9, using the terminal's character size in pixels so the
+/// picture keeps its shape at any font size.
+fn list_geometry(area: Rect, font: Option<(u16, u16)>) -> (u16, u16) {
+    // A fifth of the height each, whatever the font size.
+    let row_height = (area.height / 5).max(6);
+    // + 2 columns of margin on the left, 1 on the right.
+    let thumb_width = (ui::picture_columns(row_height - 2, font) + 3).min(area.width / 2);
+    (row_height, thumb_width)
+}
 
 const SIDEBAR_WIDTH: u16 = 38;
 
@@ -438,7 +447,8 @@ fn render_video_list(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
-    let visible_count = (inner.height / ROW_HEIGHT) as usize;
+    let (row_height, thumb_width) = list_geometry(inner, app.thumbnails.font_size());
+    let visible_count = (inner.height / row_height) as usize;
     let has_thumbnails = app.thumbnails.has_picker();
     let video_count = app.videos.len();
 
@@ -455,15 +465,22 @@ fn render_video_list(frame: &mut Frame, app: &mut App, area: Rect) {
         .collect();
 
     for (i, video_idx) in indices {
-        let y = inner.y + (i as u16) * ROW_HEIGHT;
-        if y + ROW_HEIGHT > inner.y + inner.height {
+        let y = inner.y + (i as u16) * row_height;
+        if y + row_height > inner.y + inner.height {
             break;
         }
 
-        let row_area = Rect::new(inner.x, y, inner.width, ROW_HEIGHT);
+        let row_area = Rect::new(inner.x, y, inner.width, row_height);
         let is_selected = video_idx == app.selected_index;
 
-        render_video_row(frame, app, video_idx, row_area, is_selected, has_thumbnails);
+        render_video_row(
+            frame,
+            app,
+            video_idx,
+            row_area,
+            is_selected,
+            has_thumbnails.then_some(thumb_width),
+        );
     }
 }
 
@@ -473,7 +490,7 @@ fn render_video_row(
     video_idx: usize,
     area: Rect,
     is_selected: bool,
-    has_thumbnails: bool,
+    thumb_width: Option<u16>,
 ) {
     let video = &app.videos[video_idx];
     let video_id = video.id.clone().unwrap_or_default();
@@ -506,10 +523,10 @@ fn render_video_row(
         );
     }
 
-    let (thumb_area, text_area) = if has_thumbnails {
+    let (thumb_area, text_area) = if let Some(thumb_width) = thumb_width {
         let chunks = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(THUMB_WIDTH), Constraint::Min(20)])
+            .constraints([Constraint::Length(thumb_width), Constraint::Min(20)])
             .split(area);
         (Some(chunks[0]), chunks[1])
     } else {
@@ -575,20 +592,21 @@ fn render_video_row(
         theme::muted(),
     ));
 
+    // Title and details, centered in the row's height.
     let text = Paragraph::new(vec![
-        Line::from(""),
         Line::from(Span::styled(truncate(&title, width), title_style)),
         Line::from(""),
         Line::from(meta_line),
     ]);
+    let text_top = area.height.saturating_sub(3) / 2;
 
     frame.render_widget(
         text,
         Rect::new(
             text_area.x + 1,
-            text_area.y,
+            text_area.y + text_top,
             text_area.width.saturating_sub(1),
-            text_area.height,
+            text_area.height.saturating_sub(text_top),
         ),
     );
 }

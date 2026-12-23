@@ -95,4 +95,38 @@ impl ThumbnailManager {
     pub fn clear_all(&mut self) {
         self.states.clear();
     }
+
+    /// The terminal's character size in pixels (width, height), if known.
+    pub fn font_size(&self) -> Option<(u16, u16)> {
+        self.picker.as_ref().map(|p| p.font_size())
+    }
+
+    /// Re-reads the character size after a resize (the font may have
+    /// changed). Images are encoded for a size in pixels, so when it
+    /// changed they're encoded again (from the local copies). Returns
+    /// whether it changed.
+    pub fn refresh_font_size(&mut self) -> bool {
+        let Some(picker) = self.picker.as_ref() else {
+            return false;
+        };
+        let Ok(size) = crossterm::terminal::window_size() else {
+            return false;
+        };
+        if size.width == 0 || size.height == 0 || size.columns == 0 || size.rows == 0 {
+            return false;
+        }
+        let font = (size.width / size.columns, size.height / size.rows);
+        if font == picker.font_size() || font.0 == 0 || font.1 == 0 {
+            return false;
+        }
+        let protocol = picker.protocol_type();
+        // Keeps the image protocol found at startup; only the size changes.
+        #[allow(deprecated)]
+        let mut updated = Picker::from_fontsize(font);
+        updated.set_protocol_type(protocol);
+        self.picker = Some(updated);
+        // Re-encode from the downloaded files at the new size.
+        self.states.clear();
+        true
+    }
 }

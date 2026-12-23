@@ -351,6 +351,13 @@ impl App {
     }
 
     async fn handle_event(&mut self, event: Event, terminal: &mut DefaultTerminal) -> Result<()> {
+        if let Event::Resize(..) = event {
+            // The font may have changed size: thumbnails are re-encoded for it.
+            if self.thumbnails.refresh_font_size() {
+                self.repaint = true;
+            }
+            return Ok(());
+        }
         if let Event::Key(key) = event {
             if key.kind != KeyEventKind::Press {
                 return Ok(());
