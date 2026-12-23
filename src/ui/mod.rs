@@ -3,6 +3,7 @@ pub mod confirm;
 pub mod detail;
 pub mod help;
 pub mod player;
+pub mod theme;
 pub mod thumbnails;
 pub mod welcome;
 

@@ -16,13 +16,7 @@ use tplay::State;
 use crate::app::App;
 use crate::playback::{self, NowPlaying};
 
-const ACCENT: Color = Color::Rgb(255, 64, 64);
-const DIM: Color = Color::Rgb(110, 110, 120);
-const TEXT: Color = Color::Rgb(220, 220, 225);
-/// Popups over the video need a solid background: a cell left at the
-/// default style is never written, and the video's picture would show
-/// through it.
-const POPUP_BG: Color = Color::Rgb(22, 22, 30);
+use crate::ui::theme::{ACCENT, DIM, FAINT, INFO, SURFACE as POPUP_BG, TEXT, WARN};
 
 /// Where everything goes on the now-playing screen.
 pub struct Areas {
@@ -189,7 +183,7 @@ fn render_progress(frame: &mut Frame, np: &NowPlaying, area: Rect) {
         ),
         Span::styled(
             "─".repeat(bar_width.saturating_sub(filled + 1)),
-            Style::default().fg(Color::Rgb(60, 60, 70)),
+            Style::default().fg(FAINT),
         ),
         Span::styled(right, Style::default().fg(DIM)),
     ]);
@@ -205,9 +199,9 @@ fn render_controls(frame: &mut Frame, np: &NowPlaying, area: Rect) {
     let right = format!("{}  ·  {volume} ", playback::mode_label(np.mode));
 
     let (icon, state, color) = match &np.status.state {
-        State::Loading => ("…", "Loading".to_string(), Color::Yellow),
+        State::Loading => ("…", "Loading".to_string(), WARN),
         State::Playing => ("▶", "Playing".to_string(), TEXT),
-        State::Paused => ("⏸", "Paused".to_string(), Color::Yellow),
+        State::Paused => ("⏸", "Paused".to_string(), WARN),
         State::Ended => ("■", "Ended".to_string(), DIM),
         State::Finished => ("■", "Stopped".to_string(), DIM),
         State::Failed(error) => ("✖", format!("Couldn't play: {error}"), ACCENT),
@@ -219,7 +213,7 @@ fn render_controls(frame: &mut Frame, np: &NowPlaying, area: Rect) {
     if let Some((message, _)) = &np.flash {
         left.push(Span::styled(
             format!("   {message}"),
-            Style::default().fg(Color::Cyan),
+            Style::default().fg(INFO),
         ));
     } else {
         // Key hints, most useful first, as many as fit beside the status.

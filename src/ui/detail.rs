@@ -1,19 +1,20 @@
 use ratatui::{
     Frame,
-    layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
+    layout::{Alignment, Constraint, Direction, Layout, Rect},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap},
 };
 
 use crate::app::App;
 use crate::ui;
+use crate::ui::theme;
 
 pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3), // header
+            Constraint::Length(2), // app bar + rule
             Constraint::Min(10),   // detail content
             Constraint::Length(1), // status bar
         ])
@@ -26,37 +27,40 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn render_header(frame: &mut Frame, app: &App, area: Rect) {
     let title = match &app.detail {
-        Some(d) => d.title.as_deref().unwrap_or("Video Detail"),
-        None => "Loading...",
+        Some(d) => d.title.as_deref().unwrap_or("Video"),
+        None => "Loading…",
     };
-    let header = Paragraph::new(Line::from(vec![
-        Span::styled(
-            "yt-cli",
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-        ),
-        Span::raw("  "),
-        Span::styled(
-            title,
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("  [Esc: back]", Style::default().fg(Color::Yellow)),
-    ]))
-    .block(Block::default().borders(Borders::ALL));
+    let header = Paragraph::new(vec![
+        Line::from(vec![
+            theme::brand(),
+            Span::raw("  "),
+            Span::styled(title.to_string(), theme::title()),
+        ]),
+        Line::from(Span::styled(
+            "─".repeat(area.width as usize),
+            theme::faint(),
+        )),
+    ]);
     frame.render_widget(header, area);
+    let back: Vec<Span> = theme::hint("esc", "back").into_iter().collect();
+    frame.render_widget(
+        Paragraph::new(Line::from(back)).alignment(Alignment::Right),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
 }
 
 fn render_detail_content(frame: &mut Frame, app: &mut App, area: Rect) {
-    let block = Block::default().borders(Borders::ALL);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = Rect::new(
+        area.x + 2,
+        area.y + 1,
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(1),
+    );
 
     let detail = match &app.detail {
         Some(d) => d,
         None => {
-            let loading = Paragraph::new("Loading video details...")
-                .style(Style::default().fg(Color::Yellow));
+            let loading = Paragraph::new("Loading…").style(theme::muted());
             frame.render_widget(loading, inner);
             return;
         }
@@ -100,8 +104,7 @@ fn render_detail_content(frame: &mut Frame, app: &mut App, area: Rect) {
                 .thumbnails
                 .render(video_id, thumb_inner, frame.buffer_mut())
             {
-                let placeholder = Paragraph::new("  Loading thumbnail...")
-                    .style(Style::default().fg(Color::DarkGray));
+                let placeholder = Paragraph::new("  …").style(theme::faint());
                 frame.render_widget(placeholder, thumb_inner);
             }
         }
@@ -136,47 +139,38 @@ fn render_detail_content(frame: &mut Frame, app: &mut App, area: Rect) {
         .map(|c| c.join(", "))
         .unwrap_or_default();
 
+    let stats: Vec<String> = [duration, views, likes]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut when = Vec::new();
+    if !date.is_empty() {
+        when.push(format!("Uploaded {date}"));
+    }
+    if !comments.is_empty() {
+        when.push(comments);
+    }
     let mut meta_lines = vec![
         Line::from(""),
         Line::from(vec![
             Span::styled(
                 channel,
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(theme::INFO)
                     .add_modifier(Modifier::BOLD),
             ),
-            if !subs.is_empty() {
-                Span::styled(format!("  ·  {subs}"), Style::default().fg(Color::DarkGray))
-            } else {
+            if subs.is_empty() {
                 Span::raw("")
+            } else {
+                Span::styled(format!("  ·  {subs}"), theme::muted())
             },
         ]),
         Line::from(""),
-        Line::from(vec![
-            Span::styled(format!("⏱  {duration}"), Style::default().fg(Color::White)),
-            Span::raw("    "),
-            Span::styled(format!("👁  {views}"), Style::default().fg(Color::White)),
-            Span::raw("    "),
-            Span::styled(format!("👍  {likes}"), Style::default().fg(Color::White)),
-        ]),
-        Line::from(vec![
-            Span::styled(format!("📅  {date}"), Style::default().fg(Color::DarkGray)),
-            if !comments.is_empty() {
-                Span::styled(
-                    format!("    💬  {comments}"),
-                    Style::default().fg(Color::DarkGray),
-                )
-            } else {
-                Span::raw("")
-            },
-        ]),
+        Line::from(Span::styled(stats.join("  ·  "), theme::text())),
+        Line::from(Span::styled(when.join("  ·  "), theme::muted())),
     ];
-
     if !categories.is_empty() {
-        meta_lines.push(Line::from(Span::styled(
-            format!("🏷  {categories}"),
-            Style::default().fg(Color::DarkGray),
-        )));
+        meta_lines.push(Line::from(Span::styled(categories, theme::dim())));
     }
 
     frame.render_widget(Paragraph::new(meta_lines), meta_area);
@@ -187,14 +181,17 @@ fn render_detail_content(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let desc_block = Block::default()
         .borders(Borders::TOP)
-        .title(" Description ")
-        .title_style(Style::default().fg(Color::Gray));
+        .border_style(theme::faint())
+        .title(Span::styled(
+            " DESCRIPTION ",
+            Style::default().fg(theme::DIM).add_modifier(Modifier::BOLD),
+        ));
 
     let desc_inner = desc_block.inner(desc_area);
     frame.render_widget(desc_block, desc_area);
 
     let desc = Paragraph::new(description)
-        .style(Style::default().fg(Color::Gray))
+        .style(theme::muted())
         .wrap(Wrap { trim: false })
         .scroll((app.detail_scroll, 0));
 
@@ -202,9 +199,16 @@ fn render_detail_content(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_status_bar(frame: &mut Frame, area: Rect) {
-    let hints = "Esc: back  Enter: play  c: channel  j/k: scroll desc  y: copy URL  s: save";
-    frame.render_widget(
-        Paragraph::new(Span::styled(hints, Style::default().fg(Color::DarkGray))),
-        area,
-    );
+    let hints: Vec<Span> = [
+        theme::hint("enter", "play"),
+        theme::hint("j k", "scroll"),
+        theme::hint("c", "channel"),
+        theme::hint("s", "save"),
+        theme::hint("y", "copy link"),
+        theme::hint("esc", "back"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    frame.render_widget(Paragraph::new(Line::from(hints)), area);
 }

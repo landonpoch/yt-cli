@@ -1,15 +1,16 @@
 use ratatui::{
     Frame,
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Tabs, Wrap},
+    widgets::{Block, Borders, Paragraph, Wrap},
 };
 
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, BrowseContext, Tab};
 use crate::ui;
+use crate::ui::theme;
 
 const ROW_HEIGHT: u16 = 7;
 const THUMB_WIDTH: u16 = 24;
@@ -20,7 +21,7 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3), // tab bar + context
+            Constraint::Length(2), // app bar + rule
             Constraint::Min(5),    // video list
             Constraint::Length(1), // status bar
         ])
@@ -54,185 +55,243 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn render_header(frame: &mut Frame, app: &App, area: Rect) {
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Length(1)])
+        .split(area);
+
     if app.search_active {
-        let input = Paragraph::new(Line::from(vec![
-            Span::styled("Search: ", Style::default().fg(Color::Yellow)),
-            Span::raw(&app.search_input),
-            Span::styled("_", Style::default().fg(Color::Gray)),
-        ]))
-        .block(Block::default().borders(Borders::ALL).title("yt-cli"));
-        frame.render_widget(input, area);
+        let line = Line::from(vec![
+            theme::brand(),
+            Span::raw("  "),
+            Span::styled(
+                "Search  ",
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(app.search_input.clone(), theme::title()),
+            Span::styled("▏", Style::default().fg(theme::ACCENT)),
+        ]);
+        frame.render_widget(Paragraph::new(line), rows[0]);
+        let hints: Vec<Span> = [theme::hint("enter", "search"), theme::hint("esc", "cancel")]
+            .into_iter()
+            .flatten()
+            .collect();
+        frame.render_widget(
+            Paragraph::new(Line::from(hints)).alignment(Alignment::Right),
+            rows[0],
+        );
+        render_rule(frame, rows[1], None);
         return;
     }
 
-    // Check if we're in a channel context
     let in_channel = matches!(app.context, Some(BrowseContext::Channel { .. }));
-
-    let (tab_titles, selected_idx, context_title) = if in_channel {
-        // Channel view: show channel tabs instead of root tabs
+    // Tab labels (with their number key, for the root tabs), which one is
+    // active, and what's being shown (search terms, channel, playlist).
+    let (tabs, selected, context): (Vec<(Option<usize>, String)>, usize, String) = if in_channel {
         use crate::app::ChannelTab;
         let channel_tabs = [
             ChannelTab::Videos,
             ChannelTab::Playlists,
             ChannelTab::Shorts,
         ];
-        let current_tab = match &app.context {
+        let current = match &app.context {
             Some(BrowseContext::Channel { channel_tab, .. }) => *channel_tab,
             _ => ChannelTab::Videos,
         };
-        let titles: Vec<Line> = channel_tabs
+        let labels = channel_tabs
             .iter()
             .map(|t| {
-                let label = match t {
-                    ChannelTab::Videos => "Videos",
-                    ChannelTab::Playlists => "Playlists",
-                    ChannelTab::Shorts => "Shorts",
-                };
-                Line::from(label.to_string())
+                (
+                    None,
+                    match t {
+                        ChannelTab::Videos => "Videos",
+                        ChannelTab::Playlists => "Playlists",
+                        ChannelTab::Shorts => "Shorts",
+                    }
+                    .to_string(),
+                )
             })
             .collect();
-        let idx = channel_tabs
-            .iter()
-            .position(|t| *t == current_tab)
-            .unwrap_or(0);
+        let idx = channel_tabs.iter().position(|t| *t == current).unwrap_or(0);
         let name = match &app.context {
             Some(BrowseContext::Channel { name, .. }) => name.clone(),
             _ => String::new(),
         };
-        let title = format!("{name}  [Esc: back]  /: search channel");
-        (titles, idx, title)
+        (labels, idx, name)
     } else {
-        // Root tabs
         let visible = Tab::visible_tabs(app.browser.is_some());
-        let titles: Vec<Line> = visible
+        let labels = visible
             .iter()
             .enumerate()
-            .map(|(i, t)| Line::from(format!("{}:{}", i + 1, t.label())))
+            .map(|(i, t)| (Some(i + 1), t.label().to_string()))
             .collect();
         let idx = visible
             .iter()
             .position(|t| *t == app.active_tab)
             .unwrap_or(0);
-        let title = match &app.context {
-            Some(ctx) => {
-                let t = ctx.display_title();
-                if !app.context_stack.is_empty() {
-                    format!("{t}  [Esc: back]")
-                } else {
-                    t
-                }
-            }
-            None => {
-                if app.active_tab == Tab::Search {
-                    "Press / to search".to_string()
-                } else {
-                    String::new()
-                }
-            }
+        let context = match &app.context {
+            Some(ctx) => ctx.display_title(),
+            None if app.active_tab == Tab::Search => String::new(),
+            None => String::new(),
         };
-        (titles, idx, title)
+        (labels, idx, context)
     };
 
-    let tabs = Tabs::new(tab_titles)
-        .select(selected_idx)
-        .style(Style::default().fg(Color::DarkGray))
-        .highlight_style(Style::default().fg(Color::Red).add_modifier(Modifier::BOLD))
-        .divider("│")
-        .block(Block::default().borders(Borders::ALL).title(Span::styled(
-            context_title,
-            Style::default().fg(Color::Gray),
-        )));
+    let mut spans = vec![theme::brand(), Span::raw("  ")];
+    let mut x = UnicodeWidthStr::width(" ▶ yt-cli ") + 2;
+    let mut underline = None;
+    for (i, (number, label)) in tabs.iter().enumerate() {
+        let active = i == selected;
+        if let Some(n) = number {
+            spans.push(Span::styled(format!("{n} "), theme::faint()));
+            x += UnicodeWidthStr::width(format!("{n} ").as_str());
+        }
+        let style = if active {
+            theme::title()
+        } else {
+            theme::muted()
+        };
+        if active {
+            underline = Some((x, UnicodeWidthStr::width(label.as_str())));
+        }
+        spans.push(Span::styled(label.clone(), style));
+        spans.push(Span::raw("    "));
+        x += UnicodeWidthStr::width(label.as_str()) + 4;
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), rows[0]);
 
-    frame.render_widget(tabs, area);
+    // What's shown, on the right; with Esc to go back when there's a back.
+    let mut right = Vec::new();
+    if !context.is_empty() {
+        let room = (rows[0].width as usize).saturating_sub(x + 16);
+        right.push(Span::styled(truncate(&context, room), theme::muted()));
+    }
+    if in_channel || !app.context_stack.is_empty() {
+        right.extend(theme::hint("esc", "back"));
+    }
+    if !right.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(right)).alignment(Alignment::Right),
+            rows[0],
+        );
+    }
+    render_rule(frame, rows[1], underline);
+}
+
+/// A thin rule across `area`, with the accent under the active tab.
+fn render_rule(frame: &mut Frame, area: Rect, underline: Option<(usize, usize)>) {
+    let width = area.width as usize;
+    let mut spans = Vec::new();
+    match underline {
+        Some((start, len)) if start + len <= width => {
+            spans.push(Span::styled("─".repeat(start), theme::faint()));
+            spans.push(Span::styled(
+                "━".repeat(len),
+                Style::default().fg(theme::ACCENT),
+            ));
+            spans.push(Span::styled(
+                "─".repeat(width - start - len),
+                theme::faint(),
+            ));
+        }
+        _ => spans.push(Span::styled("─".repeat(width), theme::faint())),
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// Cuts `text` to `width` columns, with an ellipsis when it had to.
+fn truncate(text: &str, width: usize) -> String {
+    if UnicodeWidthStr::width(text) <= width {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        if UnicodeWidthStr::width(out.as_str()) + 2 > width {
+            break;
+        }
+        out.push(ch);
+    }
+    out.push('…');
+    out
 }
 
 fn render_saved_sidebar(frame: &mut Frame, app: &App, area: Rect) {
     let channels = app.cache.load_saved_channels();
     let focused = !app.saved_focus_right;
 
-    let border_style = if focused {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
-
     let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" Channels ")
-        .title_style(Style::default().fg(Color::Gray))
-        .border_style(border_style);
+        .borders(Borders::RIGHT)
+        .border_style(theme::faint());
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let inner = Rect::new(
+        inner.x + 1,
+        inner.y + 1,
+        inner.width.saturating_sub(2),
+        inner.height.saturating_sub(1),
+    );
 
-    let mut items: Vec<Line> = Vec::new();
+    let heading = |label: &str| {
+        Line::from(Span::styled(
+            label.to_uppercase(),
+            Style::default().fg(theme::DIM).add_modifier(Modifier::BOLD),
+        ))
+    };
+    let entry = |name: &str, selected: bool| {
+        let marker = if selected && focused { "▌ " } else { "  " };
+        let style = match (selected, focused) {
+            (true, true) => theme::title(),
+            (true, false) => Style::default().fg(theme::TEXT),
+            _ => theme::muted(),
+        };
+        let line = Line::from(vec![
+            Span::styled(marker, Style::default().fg(theme::ACCENT)),
+            Span::styled(
+                truncate(name, inner.width.saturating_sub(2) as usize),
+                style,
+            ),
+        ]);
+        if selected && focused {
+            line.style(Style::default().bg(theme::SELECTED_BG))
+        } else {
+            line
+        }
+    };
 
-    // "Saved Videos" entry
-    let is_selected = app.saved_channel_idx == 0;
-    items.push(Line::from(vec![
-        Span::styled(
-            if is_selected && focused {
-                " ▶ "
-            } else {
-                "   "
-            },
-            Style::default().fg(Color::Red),
-        ),
-        Span::styled(
-            "Saved Videos",
-            if is_selected {
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::Gray)
-            },
-        ),
-    ]));
-
-    // Channels
+    let mut items: Vec<Line> = vec![
+        heading("Library"),
+        entry("Saved videos", app.saved_channel_idx == 0),
+    ];
+    items.push(Line::from(""));
+    items.push(heading("Following"));
     for (i, ch) in channels.iter().enumerate() {
-        let is_selected = app.saved_channel_idx == i + 1;
-        items.push(Line::from(vec![
-            Span::styled(
-                if is_selected && focused {
-                    " ▶ "
-                } else {
-                    "   "
-                },
-                Style::default().fg(Color::Red),
-            ),
-            Span::styled(
-                ch.name.as_str(),
-                if is_selected {
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(Color::DarkGray)
-                },
-            ),
-        ]));
+        items.push(entry(ch.name.as_str(), app.saved_channel_idx == i + 1));
     }
-
     if channels.is_empty() {
-        items.push(Line::from(""));
         items.push(Line::from(Span::styled(
-            " Press S in a channel",
-            Style::default().fg(Color::DarkGray),
+            "  Press S on a channel",
+            theme::dim(),
         )));
-        items.push(Line::from(Span::styled(
-            " to follow it",
-            Style::default().fg(Color::DarkGray),
-        )));
+        items.push(Line::from(Span::styled("  to follow it", theme::dim())));
     }
 
     frame.render_widget(Paragraph::new(items), inner);
 }
 
 fn render_channel_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
-    let block = Block::default().borders(Borders::ALL);
+    let block = Block::default()
+        .borders(Borders::RIGHT)
+        .border_style(theme::faint());
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let inner = Rect::new(
+        inner.x + 1,
+        inner.y + 1,
+        inner.width.saturating_sub(2),
+        inner.height.saturating_sub(1),
+    );
 
     let info = match &app.channel_info {
         Some(info) => info,
@@ -323,43 +382,39 @@ fn render_channel_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     let desc_lines: Vec<&str> = desc.lines().take(max_desc_lines).collect();
     let short_desc = desc_lines.join("\n");
 
-    let mut lines = vec![Line::from(Span::styled(
-        name,
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    ))];
+    let mut lines = vec![Line::from(Span::styled(name, theme::title()))];
     if !handle.is_empty() {
-        lines.push(Line::from(Span::styled(
-            handle,
-            Style::default().fg(Color::DarkGray),
-        )));
+        lines.push(Line::from(Span::styled(handle, theme::muted())));
     }
     if !subs.is_empty() {
         lines.push(Line::from(Span::styled(
             subs,
-            Style::default().fg(Color::Gray),
+            Style::default().fg(theme::INFO),
         )));
     }
     lines.push(Line::from(""));
     for line in short_desc.lines() {
-        lines.push(Line::from(Span::styled(
-            line,
-            Style::default().fg(Color::DarkGray),
-        )));
+        lines.push(Line::from(Span::styled(line, theme::dim())));
     }
 
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), chunks[1]);
 }
 
 fn render_video_list(frame: &mut Frame, app: &mut App, area: Rect) {
-    let block = Block::default().borders(Borders::ALL).title("Videos");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    // A column of breathing room on the left, a row on top.
+    let inner = Rect::new(
+        area.x + 1,
+        area.y + 1,
+        area.width.saturating_sub(2),
+        area.height.saturating_sub(1),
+    );
 
     if app.loading {
-        let loading = Paragraph::new("Loading...").style(Style::default().fg(Color::Yellow));
-        frame.render_widget(loading, inner);
+        render_centered(
+            frame,
+            inner,
+            vec![Line::from(Span::styled("Loading…", theme::muted()))],
+        );
         return;
     }
 
@@ -370,13 +425,16 @@ fn render_video_list(frame: &mut Frame, app: &mut App, area: Rect) {
             ui::welcome::render(frame, inner, &history, app.welcome_selected);
             return;
         }
-        let msg = match app.active_tab {
-            Tab::Search => "No results found",
-            Tab::Saved => "No saved videos yet. Press 's' on any video to save it.",
-            _ => "No videos found",
+        let (msg, tip) = match app.active_tab {
+            Tab::Search => ("No results", "Try other words — press / to search"),
+            Tab::Saved => ("No saved videos yet", "Press s on any video to save it"),
+            _ => ("Nothing here yet", ""),
         };
-        let empty = Paragraph::new(msg).style(Style::default().fg(Color::DarkGray));
-        frame.render_widget(empty, inner);
+        let mut lines = vec![Line::from(Span::styled(msg, theme::text()))];
+        if !tip.is_empty() {
+            lines.push(Line::from(Span::styled(tip, theme::dim())));
+        }
+        render_centered(frame, inner, lines);
         return;
     }
 
@@ -421,16 +479,12 @@ fn render_video_row(
     let video_id = video.id.clone().unwrap_or_default();
     let title = video.display_title().to_string();
     let channel = video.display_channel().to_string();
+    let live = video.live_status.as_deref() == Some("is_live");
+    let duration = video.duration.map(ui::format_duration);
     let meta_parts: Vec<String> = [
         Some(channel),
-        video.view_count.map(|v| ui::format_view_count(v)),
-        video.duration.map(|d| ui::format_duration(d)),
+        video.view_count.map(ui::format_view_count),
         video.display_date(),
-        video
-            .live_status
-            .as_deref()
-            .filter(|s| *s == "is_live")
-            .map(|_| "LIVE".to_string()),
     ]
     .into_iter()
     .flatten()
@@ -438,8 +492,18 @@ fn render_video_row(
     let meta = meta_parts.join("  ·  ");
 
     if is_selected {
-        let highlight = Block::default().style(Style::default().bg(Color::Rgb(30, 30, 40)));
-        frame.render_widget(highlight, area);
+        frame.render_widget(
+            Block::default().style(Style::default().bg(theme::SELECTED_BG)),
+            area,
+        );
+        // A red bar down the left edge marks the selection.
+        let bar: Vec<Line> = (0..area.height)
+            .map(|_| Line::from(Span::styled("▌", Style::default().fg(theme::ACCENT))))
+            .collect();
+        frame.render_widget(
+            Paragraph::new(bar),
+            Rect::new(area.x, area.y, 1, area.height),
+        );
     }
 
     let (thumb_area, text_area) = if has_thumbnails {
@@ -449,100 +513,163 @@ fn render_video_row(
             .split(area);
         (Some(chunks[0]), chunks[1])
     } else {
-        (None, area)
+        (
+            None,
+            Rect::new(
+                area.x + 2,
+                area.y,
+                area.width.saturating_sub(2),
+                area.height,
+            ),
+        )
     };
 
     if let Some(thumb_area) = thumb_area {
         if !video_id.is_empty() {
             let thumb_inner = Rect::new(
-                thumb_area.x + 1,
+                thumb_area.x + 2,
                 thumb_area.y + 1,
-                thumb_area.width.saturating_sub(2),
+                thumb_area.width.saturating_sub(3),
                 thumb_area.height.saturating_sub(2),
             );
             if !app
                 .thumbnails
                 .render(&video_id, thumb_inner, frame.buffer_mut())
             {
-                let placeholder =
-                    Paragraph::new("  Loading...").style(Style::default().fg(Color::DarkGray));
-                frame.render_widget(placeholder, thumb_inner);
+                frame.render_widget(
+                    Paragraph::new(Span::styled("…", theme::faint())).alignment(Alignment::Center),
+                    Rect::new(
+                        thumb_inner.x,
+                        thumb_inner.y + thumb_inner.height / 2,
+                        thumb_inner.width,
+                        1,
+                    ),
+                );
             }
         }
     }
 
-    let selector = if is_selected { "▶ " } else { "  " };
+    let width = text_area.width.saturating_sub(2) as usize;
+    let title_style = if is_selected {
+        theme::title()
+    } else {
+        Style::default()
+            .fg(theme::TEXT)
+            .add_modifier(Modifier::BOLD)
+    };
+    let mut badges = Vec::new();
+    if live {
+        badges.push(theme::badge("LIVE", Color::White, theme::ACCENT));
+        badges.push(Span::raw(" "));
+    } else if let Some(d) = duration {
+        badges.push(theme::badge(&d, theme::TEXT, theme::FAINT));
+        badges.push(Span::raw(" "));
+    }
+    let badge_width: usize = badges
+        .iter()
+        .map(|b| UnicodeWidthStr::width(b.content.as_ref()))
+        .sum();
+    let mut meta_line = badges;
+    meta_line.push(Span::styled(
+        truncate(&meta, width.saturating_sub(badge_width)),
+        theme::muted(),
+    ));
 
     let text = Paragraph::new(vec![
         Line::from(""),
-        Line::from(vec![
-            Span::styled(selector, Style::default().fg(Color::Red)),
-            Span::styled(
-                title,
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]),
-        Line::from(vec![
-            Span::raw("  "),
-            Span::styled(meta, Style::default().fg(Color::DarkGray)),
-        ]),
+        Line::from(Span::styled(truncate(&title, width), title_style)),
+        Line::from(""),
+        Line::from(meta_line),
     ]);
 
-    frame.render_widget(text, text_area);
+    frame.render_widget(
+        text,
+        Rect::new(
+            text_area.x + 1,
+            text_area.y,
+            text_area.width.saturating_sub(1),
+            text_area.height,
+        ),
+    );
+}
+
+/// Lines centered in `area`, both ways.
+fn render_centered(frame: &mut Frame, area: Rect, lines: Vec<Line>) {
+    let height = lines.len() as u16;
+    let y = area.y + area.height.saturating_sub(height) / 3;
+    frame.render_widget(
+        Paragraph::new(lines).alignment(Alignment::Center),
+        Rect::new(area.x, y, area.width, height.min(area.height)),
+    );
 }
 
 fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
-    // Left side: keybinding hints or error
-    // Right side: player toggle (Claude-style)
-    let player_display = format!("▸▸ Player: {} ('p' to cycle)", app.player_mode.label());
-    let player_width = UnicodeWidthStr::width(player_display.as_str()) as u16 + 1;
-    let player_line = Line::from(vec![
-        Span::styled("▸▸ ", Style::default().fg(Color::Magenta)),
-        Span::styled("Player: ", Style::default().fg(Color::DarkGray)),
-        Span::styled(
-            app.player_mode.label(),
-            Style::default()
-                .fg(Color::Magenta)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" ('p' to cycle)", Style::default().fg(Color::DarkGray)),
-    ]);
+    // Right: page, and which player plays videos (p switches).
+    let mut right = Vec::new();
+    if !app.videos.is_empty() && !app.search_active {
+        right.push(Span::styled(
+            format!("page {}  ", app.current_page),
+            theme::dim(),
+        ));
+    }
+    right.push(Span::styled(
+        format!(" ▶ {} ", app.player_mode.label()),
+        Style::default().fg(theme::TEXT).bg(theme::FAINT),
+    ));
+    right.extend(theme::hint("p", "switch"));
+    let right_width: usize = right
+        .iter()
+        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+        .sum();
 
-    let chunks = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(10), Constraint::Length(player_width)])
-        .split(area);
-
-    // Left: hints or error
-    let left_content = if let Some(ref err) = app.error_message {
-        Line::from(Span::styled(err.as_str(), Style::default().fg(Color::Red)))
-    } else if app.search_active {
-        Line::from(Span::styled(
-            "Enter: search  Esc: cancel",
-            Style::default().fg(Color::DarkGray),
-        ))
-    } else if app.videos.is_empty() {
-        Line::from(Span::styled(
-            "Tab: tabs  /: search  ?: help  Esc: quit",
-            Style::default().fg(Color::DarkGray),
-        ))
+    let left: Vec<Span> = if let Some(ref err) = app.error_message {
+        vec![Span::styled(
+            format!(" ✖ {err}"),
+            Style::default().fg(theme::ACCENT),
+        )]
     } else {
-        let back = if !app.context_stack.is_empty() {
-            "Esc: back  "
+        let hints: &[(&str, &str)] = if app.search_active {
+            &[("enter", "search"), ("esc", "cancel")]
+        } else if app.videos.is_empty() {
+            &[
+                ("/", "search"),
+                ("tab", "tabs"),
+                ("?", "help"),
+                ("esc", "quit"),
+            ]
         } else {
-            ""
+            &[
+                ("enter", "play"),
+                ("a", "play all"),
+                ("j k", "move"),
+                ("h l", "page"),
+                ("d", "details"),
+                ("c", "channel"),
+                ("/", "search"),
+                ("?", "help"),
+            ]
         };
-        Line::from(Span::styled(
-            format!(
-                "Pg {}  {back}j/k: nav  h/l: page  Enter: play  d: details  c: channel  /: search  ?: help",
-                app.current_page
-            ),
-            Style::default().fg(Color::DarkGray),
-        ))
+        let room = (area.width as usize).saturating_sub(right_width + 1);
+        let mut spans = Vec::new();
+        let mut used = 0;
+        for (key, label) in hints {
+            let pair = theme::hint(key, label);
+            let w: usize = pair
+                .iter()
+                .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+                .sum();
+            if used + w > room {
+                break;
+            }
+            used += w;
+            spans.extend(pair);
+        }
+        spans
     };
 
-    frame.render_widget(Paragraph::new(left_content), chunks[0]);
-    frame.render_widget(Paragraph::new(player_line), chunks[1]);
+    frame.render_widget(Paragraph::new(Line::from(left)), area);
+    frame.render_widget(
+        Paragraph::new(Line::from(right)).alignment(Alignment::Right),
+        area,
+    );
 }

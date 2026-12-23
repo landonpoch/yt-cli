@@ -1,86 +1,102 @@
 use ratatui::{
     Frame,
-    layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
+    layout::Rect,
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph},
 };
 
-const BINDINGS: &[(&str, &str)] = &[
-    ("j / ↓", "Move down"),
-    ("k / ↑", "Move up"),
-    ("Enter", "Play video / open playlist or channel"),
-    ("a", "Play all (playlist/queue from current)"),
-    ("d", "Video details"),
-    ("c", "Browse channel"),
-    ("p", "Cycle player (terminal/mpv/vlc)"),
-    ("/ ", "Search"),
-    ("l / →", "Next page"),
-    ("h / ←", "Previous page"),
-    ("Tab", "Next tab"),
-    ("Shift+Tab", "Previous tab"),
-    ("1-5", "Jump to tab"),
-    ("s", "Save / unsave video"),
-    ("S", "Follow / unfollow channel"),
-    ("y", "Copy URL to clipboard"),
-    ("?", "Toggle this help"),
-    ("Esc", "Back / close"),
-    ("q", "Quit (or back if in channel)"),
-    ("Ctrl+c", "Force quit"),
+use crate::ui::theme;
+
+/// Every key, by what it's for.
+const SECTIONS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Browse",
+        &[
+            ("j k  ↓ ↑", "Move"),
+            ("h l  ← →", "Previous / next page"),
+            ("Tab  Shift+Tab", "Next / previous tab"),
+            ("1 … 5", "Jump to a tab"),
+            ("/", "Search"),
+            ("Esc", "Back / close"),
+        ],
+    ),
+    (
+        "Watch",
+        &[
+            ("Enter", "Play (the list plays on) / open"),
+            ("a", "Play all from here"),
+            ("p", "Switch player (terminal / mpv / vlc)"),
+            ("d", "Video details"),
+            ("y", "Copy link"),
+        ],
+    ),
+    (
+        "Library",
+        &[
+            ("s", "Save / unsave video"),
+            ("S", "Follow / unfollow channel"),
+            ("c", "Open channel"),
+        ],
+    ),
+    (
+        "App",
+        &[
+            ("?", "This help"),
+            ("q", "Quit (or back from a channel)"),
+            ("Ctrl+c", "Quit now"),
+        ],
+    ),
 ];
 
 pub fn render(frame: &mut Frame, area: Rect) {
-    let popup = centered_rect(50, 70, area);
-
-    frame.render_widget(Clear, popup);
-
-    let lines: Vec<Line> = BINDINGS
-        .iter()
-        .map(|(key, desc)| {
-            Line::from(vec![
+    let mut lines: Vec<Line> = Vec::new();
+    for (i, (section, bindings)) in SECTIONS.iter().enumerate() {
+        if i > 0 {
+            lines.push(Line::from(""));
+        }
+        lines.push(Line::from(Span::styled(
+            format!("  {}", section.to_uppercase()),
+            Style::default().fg(theme::DIM).add_modifier(Modifier::BOLD),
+        )));
+        for (key, desc) in bindings.iter() {
+            lines.push(Line::from(vec![
                 Span::styled(
-                    format!("{key:>14}"),
+                    format!("{key:>16}"),
                     Style::default()
-                        .fg(Color::Yellow)
+                        .fg(theme::TEXT)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::raw("  "),
-                Span::styled(*desc, Style::default().fg(Color::White)),
-            ])
-        })
-        .collect();
+                Span::raw("   "),
+                Span::styled(*desc, theme::muted()),
+            ]));
+        }
+    }
 
-    let help = Paragraph::new(lines).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .title(" Keybindings ")
-            .title_style(
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .border_style(Style::default().fg(Color::DarkGray)),
+    let width = 62.min(area.width);
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let popup = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
     );
-
-    frame.render_widget(help, popup);
-}
-
-fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
-    let vert = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(area);
-
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(vert[1])[1]
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(theme::SURFACE))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(theme::faint())
+                    .style(Style::default().bg(theme::SURFACE))
+                    .title(Span::styled(" Keys ", theme::title()))
+                    .title_bottom(
+                        Line::from(Span::styled(" any key to close ", theme::dim()))
+                            .right_aligned(),
+                    ),
+            ),
+        popup,
+    );
 }
