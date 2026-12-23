@@ -419,6 +419,7 @@ fn render_video_row(
         Some(channel),
         video.view_count.map(|v| ui::format_view_count(v)),
         video.duration.map(|d| ui::format_duration(d)),
+        video.display_date(),
         video
             .live_status
             .as_deref()

@@ -3,6 +3,7 @@ use crossterm::{execute, terminal};
 use std::io::{self, Write};
 
 use crate::app::PlayerMode;
+use crate::config::Config;
 
 const LOADING_ART: &[&str] = &[
     r"         ░░░░░░░░░░░░░░░         ",
@@ -23,7 +24,7 @@ const LOADING_ART: &[&str] = &[
 ];
 
 /// Play in terminal (tplay) — suspends TUI, shows loading screen
-pub async fn play_terminal(url: &str, title: &str) -> Result<()> {
+pub async fn play_terminal(url: &str, title: &str, config: &Config) -> Result<()> {
     terminal::disable_raw_mode()?;
     execute!(io::stdout(), terminal::LeaveAlternateScreen)?;
 
@@ -66,7 +67,7 @@ pub async fn play_terminal(url: &str, title: &str) -> Result<()> {
     print!("{output}");
     let _ = io::stdout().flush();
 
-    let status = tokio::process::Command::new("tplay")
+    let status = tokio::process::Command::new(config.player_cmd("tplay"))
         .arg(url)
         .status()
         .await;
@@ -112,7 +113,7 @@ async fn resolve_stream_url(url: &str) -> Result<String> {
 }
 
 /// Play a list of videos in tplay sequentially — terminal mode
-pub async fn play_playlist_terminal(urls: &[(String, String)]) -> Result<()> {
+pub async fn play_playlist_terminal(urls: &[(String, String)], config: &Config) -> Result<()> {
     terminal::disable_raw_mode()?;
     execute!(io::stdout(), terminal::LeaveAlternateScreen)?;
 
@@ -155,7 +156,7 @@ pub async fn play_playlist_terminal(urls: &[(String, String)]) -> Result<()> {
         print!("{output}");
         let _ = io::stdout().flush();
 
-        let status = tokio::process::Command::new("tplay")
+        let status = tokio::process::Command::new(config.player_cmd("tplay"))
             .arg(url)
             .status()
             .await;
@@ -177,7 +178,7 @@ pub async fn play_playlist_terminal(urls: &[(String, String)]) -> Result<()> {
 }
 
 /// Play multiple videos in a GUI player — resolves URLs for VLC, spawns detached
-pub async fn play_detached_playlist(urls: &[String], mode: PlayerMode) -> Result<()> {
+pub async fn play_detached_playlist(urls: &[String], mode: PlayerMode, config: &Config) -> Result<()> {
     let mut resolved: Vec<String> = Vec::new();
     for url in urls.iter().take(50) {
         // Limit to 50 to avoid long resolve times
@@ -191,13 +192,13 @@ pub async fn play_detached_playlist(urls: &[String], mode: PlayerMode) -> Result
         return Err(color_eyre::eyre::eyre!("Could not resolve any video URLs"));
     }
 
-    let (cmd, args): (&str, Vec<&str>) = match mode {
-        PlayerMode::Vlc => ("vlc", vec!["--fullscreen"]),
-        PlayerMode::Mpv => ("mpv", vec!["--fs", "--no-border"]),
+    let (cmd, args): (String, Vec<&str>) = match mode {
+        PlayerMode::Vlc => (config.player_cmd("vlc"), vec!["--fullscreen"]),
+        PlayerMode::Mpv => (config.player_cmd("mpv"), vec!["--fs", "--no-border"]),
         PlayerMode::Tplay => unreachable!(),
     };
 
-    let mut command = tokio::process::Command::new(cmd);
+    let mut command = tokio::process::Command::new(&cmd);
     command
         .args(&args)
         .args(&resolved)
@@ -213,7 +214,7 @@ pub async fn play_detached_playlist(urls: &[String], mode: PlayerMode) -> Result
 }
 
 /// Play in GUI player (mpv, vlc) — spawns detached, stays in TUI
-pub async fn play_detached(url: &str, mode: PlayerMode) -> Result<()> {
+pub async fn play_detached(url: &str, mode: PlayerMode, config: &Config) -> Result<()> {
     // mpv handles YouTube URLs natively; others need a resolved stream URL
     let play_url = if mode == PlayerMode::Mpv {
         url.to_string()
@@ -221,13 +222,13 @@ pub async fn play_detached(url: &str, mode: PlayerMode) -> Result<()> {
         resolve_stream_url(url).await?
     };
 
-    let (cmd, args): (&str, Vec<&str>) = match mode {
-        PlayerMode::Mpv => ("mpv", vec!["--fs", "--no-border"]),
-        PlayerMode::Vlc => ("vlc", vec!["--fullscreen"]),
+    let (cmd, args): (String, Vec<&str>) = match mode {
+        PlayerMode::Mpv => (config.player_cmd("mpv"), vec!["--fs", "--no-border"]),
+        PlayerMode::Vlc => (config.player_cmd("vlc"), vec!["--fullscreen"]),
         PlayerMode::Tplay => unreachable!(),
     };
 
-    let mut command = tokio::process::Command::new(cmd);
+    let mut command = tokio::process::Command::new(&cmd);
     command
         .args(&args)
         .arg(&play_url)

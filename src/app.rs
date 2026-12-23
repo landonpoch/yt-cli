@@ -59,6 +59,7 @@ pub enum Screen {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Search,
+    Feed,
     Saved,
     Trending,
     Subscriptions,
@@ -68,7 +69,7 @@ pub enum Tab {
 
 impl Tab {
     pub fn visible_tabs(has_auth: bool) -> Vec<Tab> {
-        let mut tabs = vec![Tab::Search, Tab::Saved, Tab::Trending];
+        let mut tabs = vec![Tab::Search, Tab::Feed, Tab::Saved, Tab::Trending];
         if has_auth {
             tabs.extend_from_slice(&[Tab::Subscriptions, Tab::History, Tab::Liked]);
         }
@@ -78,6 +79,7 @@ impl Tab {
     pub fn label(&self) -> &str {
         match self {
             Tab::Search => "Search",
+            Tab::Feed => "Feed",
             Tab::Saved => "Saved",
             Tab::Trending => "Trending",
             Tab::Subscriptions => "Subscriptions",
@@ -88,7 +90,7 @@ impl Tab {
 
     pub fn feed_url(&self) -> Option<&str> {
         match self {
-            Tab::Search | Tab::Saved => None,
+            Tab::Search | Tab::Feed | Tab::Saved => None,
             Tab::Trending => Some("https://www.youtube.com/feed/trending"),
             Tab::Subscriptions => Some("https://www.youtube.com/feed/subscriptions"),
             Tab::History => Some("https://www.youtube.com/feed/history"),
@@ -201,6 +203,7 @@ pub struct App {
     pub show_help: bool,
     pub show_quit_confirm: bool,
     pub browser: Option<String>,
+    pub config: crate::config::Config,
     running: bool,
     data_tx: mpsc::Sender<DataResult>,
     data_rx: mpsc::Receiver<DataResult>,
@@ -215,6 +218,7 @@ impl App {
         picker: Option<Picker>,
         browser: Option<String>,
         available_players: Vec<PlayerMode>,
+        config: crate::config::Config,
     ) -> Result<Self> {
         let (data_tx, data_rx) = mpsc::channel(16);
         let (thumb_tx, thumb_rx) = mpsc::channel(64);
@@ -245,6 +249,7 @@ impl App {
             show_help: false,
             show_quit_confirm: false,
             browser,
+            config,
             running: true,
             data_tx,
             data_rx,
@@ -492,6 +497,24 @@ impl App {
                             });
                             self.saved_focus_right = false;
                             self.trigger_fetch();
+                        }
+                    }
+                    KeyCode::Char('x') | KeyCode::Char('d') => {
+                        // Remove channel or saved video
+                        if self.saved_channel_idx == 0 {
+                            // Can't delete "Saved Videos" section
+                        } else {
+                            let channels = self.cache.load_saved_channels();
+                            if let Some(ch) = channels.get(self.saved_channel_idx - 1) {
+                                self.cache.unsave_channel(&ch.url);
+                                let new_channels = self.cache.load_saved_channels();
+                                let total = new_channels.len() + 1;
+                                if self.saved_channel_idx >= total {
+                                    self.saved_channel_idx = total.saturating_sub(1);
+                                }
+                                self.load_saved_selection();
+                                self.error_message = Some("Channel removed".to_string());
+                            }
                         }
                     }
                     KeyCode::Tab => self.next_tab(),
@@ -775,11 +798,30 @@ impl App {
                     self.trigger_fetch();
                 }
             }
+            Tab::Feed => {
+                // Aggregated recent feed from all followed channels
+                self.context = Some(BrowseContext::Feed { tab });
+                let channels = self.cache.load_saved_channels();
+                if channels.is_empty() {
+                    self.videos.clear();
+                } else {
+                    self.loading = true;
+                    self.videos.clear();
+                    let channel_pairs: Vec<(String, String)> = channels
+                        .iter()
+                        .map(|c| (c.name.clone(), c.url.clone()))
+                        .collect();
+                    let tx = self.data_tx.clone();
+                    tokio::spawn(async move {
+                        let feed = crate::data::rss::fetch_recent_feed(&channel_pairs).await;
+                        let _ = tx.send(DataResult::SearchResults(feed)).await;
+                    });
+                }
+            }
             Tab::Saved => {
                 self.context = Some(BrowseContext::Feed { tab });
                 self.saved_channel_idx = 0;
                 self.saved_focus_right = false;
-                // Load saved videos by default (the "Saved Videos" entry)
                 self.videos = self.cache.load_saved_videos();
                 self.selected_index = 0;
             }
@@ -1053,27 +1095,25 @@ impl App {
         self.selected_index = 0;
 
         if self.saved_channel_idx == 0 {
-            // "Saved Videos" selected
+            // "Saved Videos" — show bookmarked videos
             self.videos = self.cache.load_saved_videos();
         } else {
-            // A channel selected — fetch its videos
+            // A channel selected — fetch recent videos via RSS (fast, no auth)
             let ch_idx = self.saved_channel_idx - 1;
             if let Some(ch) = channels.get(ch_idx) {
                 self.loading = true;
                 self.videos.clear();
                 let url = ch.url.clone();
-                let count = self.results_per_page;
+                let name = ch.name.clone();
                 let tx = self.data_tx.clone();
-                let browser = self.browser.clone();
                 tokio::spawn(async move {
-                    match ytdlp::fetch_channel_videos(&url, "/videos", count, 1, &browser).await {
-                        Ok(result) => {
-                            let _ = tx.send(DataResult::SearchResults(result.videos)).await;
-                        }
-                        Err(e) => {
-                            let _ = tx.send(DataResult::Error(e.to_string())).await;
+                    let mut videos = crate::data::rss::fetch_channel_rss(&url).await;
+                    for v in &mut videos {
+                        if v.channel.is_none() {
+                            v.channel = Some(name.clone());
                         }
                     }
+                    let _ = tx.send(DataResult::SearchResults(videos)).await;
                 });
             }
         }
@@ -1225,7 +1265,7 @@ impl App {
             .unwrap_or_default();
 
         if self.player_mode.is_gui() {
-            match player::play_detached(&url, self.player_mode).await {
+            match player::play_detached(&url, self.player_mode, &self.config).await {
                 Ok(()) => {
                     self.error_message =
                         Some(format!("Opened in {}", self.player_mode.label()));
@@ -1235,7 +1275,7 @@ impl App {
                 }
             }
         } else {
-            if let Err(e) = player::play_terminal(&url, &title).await {
+            if let Err(e) = player::play_terminal(&url, &title, &self.config).await {
                 self.error_message = Some(format!("Playback error: {e}"));
             }
             self.thumbnails.clear_all();
@@ -1370,7 +1410,7 @@ impl App {
                         .youtube_url()
                         .unwrap_or_default()
                 });
-                match player::play_detached(&url, self.player_mode).await {
+                match player::play_detached(&url, self.player_mode, &self.config).await {
                     Ok(()) => {
                         self.error_message = Some(format!(
                             "Playing all in {}",
@@ -1388,7 +1428,7 @@ impl App {
                     .filter(|v| v.is_video())
                     .filter_map(|v| v.youtube_url())
                     .collect();
-                match player::play_detached_playlist(&urls, self.player_mode).await {
+                match player::play_detached_playlist(&urls, self.player_mode, &self.config).await {
                     Ok(()) => {
                         self.error_message = Some(format!(
                             "Playing {} tracks in {}",
@@ -1416,7 +1456,7 @@ impl App {
                 return Ok(());
             }
 
-            if let Err(e) = player::play_playlist_terminal(&urls).await {
+            if let Err(e) = player::play_playlist_terminal(&urls, &self.config).await {
                 self.error_message = Some(format!("Playback error: {e}"));
             }
             self.thumbnails.clear_all();
@@ -1444,7 +1484,7 @@ impl App {
 
         if self.player_mode.is_gui() {
             // GUI players: spawn detached, stay in TUI
-            match player::play_detached(&url, self.player_mode).await {
+            match player::play_detached(&url, self.player_mode, &self.config).await {
                 Ok(()) => {
                     self.error_message =
                         Some(format!("Opened in {}", self.player_mode.label()));
@@ -1455,7 +1495,7 @@ impl App {
             }
         } else {
             // Terminal player: suspend TUI
-            if let Err(e) = player::play_terminal(&url, &title).await {
+            if let Err(e) = player::play_terminal(&url, &title, &self.config).await {
                 self.error_message = Some(format!("Playback error: {e}"));
             }
             self.thumbnails.clear_all();

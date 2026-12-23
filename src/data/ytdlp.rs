@@ -169,6 +169,18 @@ pub async fn fetch_channel_videos(
         .unwrap_or(channel_url)
         .trim_end_matches('/');
 
+    // Convert @handle URLs to /channel/UCxxx format for approximate_date support.
+    // First do a lightweight fetch to get the channel_id, then use it.
+    let base = if base.contains("/@") {
+        if let Some(resolved) = resolve_handle_to_channel_url(base, browser).await {
+            resolved
+        } else {
+            base.to_string()
+        }
+    } else {
+        base.to_string()
+    };
+
     let url = format!("{base}{sort_suffix}");
     let start = ((page - 1) * count + 1).to_string();
     let end = (page * count).to_string();
@@ -177,6 +189,8 @@ pub async fn fetch_channel_videos(
     cmd.args([
         "-J",
         "--flat-playlist",
+        "--extractor-args",
+        "youtubetab:approximate_date",
         "--playlist-start",
         &start,
         "--playlist-end",
@@ -227,6 +241,28 @@ pub async fn fetch_video_detail(
         .map_err(|e| eyre!("Failed to parse yt-dlp output: {e}"))?;
 
     Ok(detail)
+}
+
+/// Resolve a @handle URL to a /channel/UCxxx URL by doing a minimal yt-dlp fetch.
+async fn resolve_handle_to_channel_url(handle_url: &str, browser: &Option<String>) -> Option<String> {
+    let url = format!("{handle_url}/videos");
+    let mut cmd = Command::new("yt-dlp");
+    cmd.args(["-J", "--flat-playlist", "--playlist-end", "0", &url]);
+    add_cookie_args(&mut cmd, browser);
+
+    let output = cmd.output().await.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    // Extract channel_url from the response
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let channel_url = v.get("channel_url")?.as_str()?;
+    if channel_url.contains("/channel/") {
+        Some(channel_url.to_string())
+    } else {
+        None
+    }
 }
 
 pub async fn check_dependency(name: &str) -> bool {

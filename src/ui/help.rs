@@ -13,7 +13,6 @@ const BINDINGS: &[(&str, &str)] = &[
     ("a", "Play all (playlist/queue from current)"),
     ("d", "Video details"),
     ("c", "Browse channel"),
-    ("t", "Cycle channel tab (Videos/Playlists/Shorts)"),
     ("p", "Cycle player (tplay/mpv/vlc)"),
     ("/ ", "Search"),
     ("l / →", "Next page"),
