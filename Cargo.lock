@@ -3782,8 +3782,8 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "tplay"
-version = "0.10.0"
-source = "git+https://github.com/landonpoch/tplay?branch=lmp%2Fsextant-rendering#41885ce84649740ea7f0d195b74e654fc8022e9d"
+version = "0.11.0"
+source = "git+https://github.com/landonpoch/tplay?branch=lmp%2Fsextant-rendering#ccd2d7c1f886c4d53ed5d88adefb6f3dad8f2792"
 dependencies = [
  "base64 0.22.1",
  "clap",
