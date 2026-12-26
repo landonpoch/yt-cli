@@ -2,8 +2,17 @@ pub mod browse;
 pub mod confirm;
 pub mod detail;
 pub mod help;
+pub mod player;
+pub mod theme;
 pub mod thumbnails;
 pub mod welcome;
+
+/// Columns a 16:9 picture `rows` tall needs, given the terminal's character
+/// size in pixels (so it keeps its shape at any font size).
+pub fn picture_columns(rows: u16, font: Option<(u16, u16)>) -> u16 {
+    let (font_w, font_h) = font.unwrap_or((8, 16));
+    (u32::from(rows) * u32::from(font_h) * 16 / 9 / u32::from(font_w.max(1))) as u16
+}
 
 pub fn format_view_count(count: u64) -> String {
     if count >= 1_000_000_000 {
