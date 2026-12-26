@@ -225,6 +225,8 @@ fn render_controls(frame: &mut Frame, np: &NowPlaying, area: Rect) {
         State::Ended => ("■", "Ended".to_string(), DIM),
         State::Finished => ("■", "Stopped".to_string(), DIM),
         State::Failed(error) => ("✖", format!("Couldn't play: {error}"), ACCENT),
+        // A state a newer tplay adds: shown as it names it.
+        other => ("•", format!("{other:?}"), DIM),
     };
     let mut left = vec![Span::styled(
         format!(" {icon} {state}"),
