@@ -57,7 +57,8 @@ const MINI_PLAYER: (&str, &[(&str, &str)]) = (
         ("b", "Full size"),
         ("Space  n  N", "Pause, next / previous video"),
         (",  .  -  +", "Back / forward 10 s, volume"),
-        ("v  m  X", "Hide / show picture, mute, stop"),
+        ("v  V", "Pixels on / off, hide / show the video"),
+        ("m  X", "Mute, stop"),
     ],
 );
 

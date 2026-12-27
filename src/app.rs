@@ -2019,7 +2019,9 @@ impl App {
             KeyCode::Char('-') => np.change_volume(-10.0),
             KeyCode::Char('+' | '=') => np.change_volume(10.0),
             KeyCode::Char('m') => np.toggle_mute(),
-            KeyCode::Char('v') => {
+            KeyCode::Char('v') if np.mini_picture => np.toggle_pixels(),
+            // `v` brings a hidden picture back, too.
+            KeyCode::Char('v' | 'V') => {
                 np.mini_picture = !np.mini_picture;
                 self.thumbnails.clear_all();
             }

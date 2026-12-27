@@ -352,7 +352,7 @@ impl NowPlaying {
             self.text_mode = mode;
         }
         self.mode = mode;
-        self.player.set_mode(mode);
+        self.player.set_mode(self.shown_mode());
         self.say(format!("Display: {}", mode_label(mode)));
         self.save_settings();
     }

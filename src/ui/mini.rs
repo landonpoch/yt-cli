@@ -81,17 +81,17 @@ pub fn render(frame: &mut Frame, app: &mut App, areas: &Areas) {
     let row = |n: u16| Rect::new(strip.x, strip.y + 1 + n, width, 1);
 
     let item = np.current();
-    // Most useful first. (Without room for a picture, `v` shows nothing yet.)
+    // Most useful first. (Without room for a picture, `V` shows nothing yet.)
     let mut keys = vec![("b", "full size")];
     if !np.mini_picture {
-        keys.push(("v", "show"));
+        keys.push(("V", "show video"));
     }
     keys.push(("space", "pause"));
     if np.has_next() {
         keys.push(("n", "next"));
     }
     if areas.picture.is_some() {
-        keys.push(("v", "hide"));
+        keys.push(("V", "hide video"));
     }
     keys.push(("X", "stop"));
     // As many hints as fit.
