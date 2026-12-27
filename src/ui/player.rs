@@ -14,6 +14,7 @@ use ratatui::{
 use tplay::State;
 
 use crate::app::{App, Hit, HitArea};
+use crate::lineup::Lineup;
 use crate::playback::{self, NowPlaying};
 
 use crate::ui::theme::{ACCENT, DIM, FAINT, INFO, SURFACE as POPUP_BG, TEXT, WARN};
@@ -53,15 +54,19 @@ pub fn areas(area: Rect, fullscreen: bool) -> Areas {
     }
 }
 
+/// A rectangle in tplay's terms.
+pub fn to_tplay(r: Rect) -> tplay::Rect {
+    tplay::Rect {
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+    }
+}
+
 /// The video's rectangle, in tplay's terms.
 pub fn video_rect(area: Rect, fullscreen: bool) -> tplay::Rect {
-    let v = areas(area, fullscreen).video;
-    tplay::Rect {
-        x: v.x,
-        y: v.y,
-        width: v.width,
-        height: v.height,
-    }
+    to_tplay(areas(area, fullscreen).video)
 }
 
 const HELP: &[(&str, &str)] = &[
@@ -72,10 +77,12 @@ const HELP: &[(&str, &str)] = &[
     ("↑ / ↓", "Volume"),
     ("m", "Mute"),
     ("n / p", "Next / previous video"),
+    ("Q", "Queue: what plays next"),
     ("3 / 4 / 5", "Blocks / half blocks / sextants"),
     ("v", "Real pixels on / off (kitty, Ghostty)"),
     ("g", "Grayscale"),
     ("f", "Fullscreen"),
+    ("b", "Keep browsing while it plays"),
     ("?", "This help"),
     ("q / Esc", "Back to browsing"),
     ("Mouse", "Bar: seek · video: pause · wheel: volume"),
@@ -93,16 +100,6 @@ pub fn help_area(area: Rect) -> Rect {
     )
 }
 
-pub fn help_rect(area: Rect) -> tplay::Rect {
-    let r = help_area(area);
-    tplay::Rect {
-        x: r.x,
-        y: r.y,
-        width: r.width,
-        height: r.height,
-    }
-}
-
 pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     let Some(np) = app.now_playing.as_ref() else {
         return;
@@ -113,13 +110,13 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
         hit: Hit::Video,
     }];
     if !np.fullscreen {
-        render_header(frame, np, a.header);
+        render_header(frame, np, &app.lineup, a.header);
         let bar = render_progress(frame, np, a.progress, app.drag_seek);
         hits.push(HitArea {
             area: bar,
             hit: Hit::Progress,
         });
-        render_controls(frame, np, a.controls);
+        render_controls(frame, np, &app.lineup, a.controls);
     }
     if app.player_help {
         render_help(frame, area);
@@ -127,9 +124,9 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     app.hits.extend(hits);
 }
 
-fn render_header(frame: &mut Frame, np: &NowPlaying, area: Rect) {
+/// The playing video's title and channel.
+pub fn title_line(np: &NowPlaying) -> Line<'static> {
     let item = np.current();
-    let position = format!(" {} / {} ", np.index + 1, np.queue.len());
     let mut spans = vec![
         Span::styled(
             " ▶ ",
@@ -148,12 +145,21 @@ fn render_header(frame: &mut Frame, np: &NowPlaying, area: Rect) {
             Style::default().fg(DIM),
         ));
     }
+    Line::from(spans)
+}
+
+fn render_header(frame: &mut Frame, np: &NowPlaying, lineup: &Lineup, area: Rect) {
+    let position = match lineup.position() {
+        Some((at, total)) => format!(" {at} / {total} "),
+        None if lineup.is_playing_queued() => " from the queue ".to_string(),
+        None => String::new(),
+    };
     let width = area.width.saturating_sub(position.chars().count() as u16);
     frame.render_widget(
-        Paragraph::new(Line::from(spans)),
+        Paragraph::new(title_line(np)),
         Rect::new(area.x, area.y, width, 1),
     );
-    if np.queue.len() > 1 {
+    if !position.is_empty() {
         frame.render_widget(
             Paragraph::new(Span::styled(position, Style::default().fg(DIM)))
                 .alignment(Alignment::Right),
@@ -174,7 +180,12 @@ fn clock(d: Duration) -> String {
 /// Draws the progress bar and returns the bar's own area (for clicks).
 /// While the viewer drags along it, `dragging` (0.0..1.0) is shown instead
 /// of the playing position.
-fn render_progress(frame: &mut Frame, np: &NowPlaying, area: Rect, dragging: Option<f64>) -> Rect {
+pub fn render_progress(
+    frame: &mut Frame,
+    np: &NowPlaying,
+    area: Rect,
+    dragging: Option<f64>,
+) -> Rect {
     let duration = np.status.duration.filter(|d| !d.is_zero());
     let shown = match (dragging, duration) {
         (Some(f), Some(d)) => Duration::from_secs_f64(d.as_secs_f64() * f),
@@ -210,14 +221,8 @@ fn render_progress(frame: &mut Frame, np: &NowPlaying, area: Rect, dragging: Opt
     Rect::new(area.x + left_width as u16, area.y, bar_width as u16, 1)
 }
 
-fn render_controls(frame: &mut Frame, np: &NowPlaying, area: Rect) {
-    let volume = if np.muted {
-        "muted".to_string()
-    } else {
-        format!("vol {:.0}%", np.volume)
-    };
-    let right = format!("{}  ·  {volume} ", playback::mode_label(np.mode));
-
+/// Whether it's playing, paused, loading or failed.
+pub fn state_span(np: &NowPlaying) -> Span<'static> {
     let (icon, state, color) = match &np.status.state {
         State::Loading => ("…", "Loading".to_string(), WARN),
         State::Playing => ("▶", "Playing".to_string(), TEXT),
@@ -228,10 +233,21 @@ fn render_controls(frame: &mut Frame, np: &NowPlaying, area: Rect) {
         // A state a newer tplay adds: shown as it names it.
         other => ("•", format!("{other:?}"), DIM),
     };
-    let mut left = vec![Span::styled(
+    Span::styled(
         format!(" {icon} {state}"),
         Style::default().fg(color).add_modifier(Modifier::BOLD),
-    )];
+    )
+}
+
+fn render_controls(frame: &mut Frame, np: &NowPlaying, lineup: &Lineup, area: Rect) {
+    let volume = if np.muted {
+        "muted".to_string()
+    } else {
+        format!("vol {:.0}%", np.volume)
+    };
+    let right = format!("{}  ·  {volume} ", playback::mode_label(np.mode));
+
+    let mut left = vec![state_span(np)];
     if let Some((message, _)) = &np.flash {
         left.push(Span::styled(
             format!("   {message}"),
@@ -242,10 +258,11 @@ fn render_controls(frame: &mut Frame, np: &NowPlaying, area: Rect) {
         let mut hints: Vec<(&str, &str)> = vec![
             ("space", "pause"),
             ("←→", "seek"),
+            ("b", "browse"),
             ("?", "keys"),
             ("q", "back"),
         ];
-        if np.queue.len() > 1 {
+        if lineup.has_next() || lineup.position().is_some() {
             hints.insert(2, ("n p", "next/prev"));
         }
         hints.extend([("↑↓", "volume"), ("f", "fullscreen")]);

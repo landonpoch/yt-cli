@@ -3,6 +3,7 @@ mod clipboard;
 mod config;
 mod data;
 mod event;
+mod lineup;
 mod playback;
 mod player;
 mod ui;

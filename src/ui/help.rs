@@ -27,6 +27,8 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Enter", "Play (the list plays on) / open"),
             ("a", "Play all from here"),
+            ("e  E", "Add to the queue: at the end / to play next"),
+            ("Q", "Show the queue (remove, clear)"),
             ("p", "Switch player (terminal / mpv / vlc)"),
             ("d", "Video details"),
             ("y", "Copy link"),
@@ -50,9 +52,23 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
-pub fn render(frame: &mut Frame, area: Rect) {
+/// The mini player's keys, shown while a video plays on.
+const MINI_PLAYER: (&str, &[(&str, &str)]) = (
+    "Mini player",
+    &[
+        ("b", "Full size"),
+        ("Space  n  N", "Pause, next / previous video"),
+        (",  .  -  +", "Back / forward 10 s, volume"),
+        ("v  V", "Pixels on / off, hide / show the video"),
+        ("m  X", "Mute, stop"),
+    ],
+);
+
+/// The popup's lines, for a window `rows` tall.
+fn lines(rows: u16, playing: bool) -> Vec<Line<'static>> {
     let mut lines: Vec<Line> = Vec::new();
-    for (i, (section, bindings)) in SECTIONS.iter().enumerate() {
+    let sections = playing.then_some(&MINI_PLAYER).into_iter().chain(SECTIONS);
+    for (i, (section, bindings)) in sections.enumerate() {
         if i > 0 {
             lines.push(Line::from(""));
         }
@@ -74,17 +90,30 @@ pub fn render(frame: &mut Frame, area: Rect) {
         }
     }
 
+    if lines.len() + 2 > rows as usize {
+        // A short window: leave out the blank lines, to fit more keys.
+        lines.retain(|line| line.width() > 0);
+    }
+    lines
+}
+
+/// Where the popup goes.
+pub fn popup_area(area: Rect, playing: bool) -> Rect {
     let width = 62.min(area.width);
-    let height = (lines.len() as u16 + 2).min(area.height);
-    let popup = Rect::new(
+    let height = (lines(area.height, playing).len() as u16 + 2).min(area.height);
+    Rect::new(
         area.x + (area.width - width) / 2,
         area.y + (area.height - height) / 2,
         width,
         height,
-    );
+    )
+}
+
+pub fn render(frame: &mut Frame, area: Rect, playing: bool) {
+    let popup = popup_area(area, playing);
     frame.render_widget(Clear, popup);
     frame.render_widget(
-        Paragraph::new(lines)
+        Paragraph::new(lines(area.height, playing))
             .style(Style::default().bg(theme::SURFACE))
             .block(
                 Block::default()

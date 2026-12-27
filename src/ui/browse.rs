@@ -191,7 +191,7 @@ fn render_header(frame: &mut Frame, app: &mut App, area: Rect) {
     let mut right = Vec::new();
     if !context.is_empty() {
         let room = (rows[0].width as usize).saturating_sub(x + 16);
-        right.push(Span::styled(truncate(&context, room), theme::muted()));
+        right.push(Span::styled(ui::truncate(&context, room), theme::muted()));
     }
     if in_channel || !app.context_stack.is_empty() {
         right.extend(theme::hint("esc", "back"));
@@ -226,22 +226,6 @@ fn render_rule(frame: &mut Frame, area: Rect, underline: Option<(usize, usize)>)
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-/// Cuts `text` to `width` columns, with an ellipsis when it had to.
-fn truncate(text: &str, width: usize) -> String {
-    if UnicodeWidthStr::width(text) <= width {
-        return text.to_string();
-    }
-    let mut out = String::new();
-    for ch in text.chars() {
-        if UnicodeWidthStr::width(out.as_str()) + 2 > width {
-            break;
-        }
-        out.push(ch);
-    }
-    out.push('…');
-    out
-}
-
 fn render_saved_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     let channels = app.cache.load_saved_channels();
     let focused = !app.saved_focus_right;
@@ -274,7 +258,7 @@ fn render_saved_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         let line = Line::from(vec![
             Span::styled(marker, Style::default().fg(theme::ACCENT)),
             Span::styled(
-                truncate(name, inner.width.saturating_sub(2) as usize),
+                ui::truncate(name, inner.width.saturating_sub(2) as usize),
                 style,
             ),
         ]);
@@ -636,17 +620,20 @@ fn render_video_row(
         .sum();
     let mut meta_line = badges;
     meta_line.push(Span::styled(
-        truncate(&meta, width.saturating_sub(badge_width)),
+        ui::truncate(&meta, width.saturating_sub(badge_width)),
         theme::muted(),
     ));
 
-    // Title and details, centered in the row's height.
-    let text = Paragraph::new(vec![
-        Line::from(Span::styled(truncate(&title, width), title_style)),
-        Line::from(""),
-        Line::from(meta_line),
-    ]);
-    let text_top = area.height.saturating_sub(3) / 2;
+    // Title (on two lines if it's long) and details, centered in the row's
+    // height.
+    let mut lines: Vec<Line> = ui::wrap(&title, width, 2)
+        .into_iter()
+        .map(|line| Line::styled(line, title_style))
+        .collect();
+    lines.push(Line::from(""));
+    lines.push(Line::from(meta_line));
+    let text_top = area.height.saturating_sub(lines.len() as u16) / 2;
+    let text = Paragraph::new(lines);
 
     frame.render_widget(
         text,
@@ -710,6 +697,7 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
             let mut hints = vec![
                 ("enter", if playlist { "open" } else { "play" }),
                 ("s", app.save_hint()),
+                ("e", "queue"),
                 ("a", "play all"),
                 ("j k", "move"),
                 ("h l", "page"),

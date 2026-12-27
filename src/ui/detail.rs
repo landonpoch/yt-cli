@@ -212,6 +212,7 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     }
     let mut hints = vec![
         theme::hint("enter", "play"),
+        theme::hint("e", "queue"),
         theme::hint("j k", "scroll"),
         theme::hint("c", "channel"),
         theme::hint("s", app.save_hint()),

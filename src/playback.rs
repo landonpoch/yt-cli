@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tplay::{Options, Player, Rect, State, Status};
+use tplay::{Options, Player, Rect, Status};
 
 /// How videos are drawn, remembered between videos and between runs
 /// (in ~/.config/yt-cli/player.json).
@@ -95,11 +95,9 @@ pub fn mode_label(mode: u32) -> &'static str {
     }
 }
 
-/// The video playing now, the queue around it, and the viewer's settings
-/// (kept across videos).
+/// The video playing now, and the viewer's settings (kept across videos).
 pub struct NowPlaying {
-    pub queue: Vec<QueueItem>,
-    pub index: usize,
+    item: QueueItem,
     player: Player,
     pub status: Status,
     pub fullscreen: bool,
@@ -116,12 +114,17 @@ pub struct NowPlaying {
     pub flash: Option<(String, Instant)>,
     browser: Option<String>,
     viewport: Rect,
+    /// Areas drawn over the video (popups).
+    overlays: Vec<Rect>,
+    /// Whether the mini player shows the picture, or only plays the sound.
+    pub mini_picture: bool,
+    /// Whether the picture shows now.
+    picture_shown: bool,
 }
 
 impl NowPlaying {
     pub fn start(
-        queue: Vec<QueueItem>,
-        index: usize,
+        item: QueueItem,
         browser: Option<String>,
         viewport: Rect,
         settings: DisplaySettings,
@@ -133,11 +136,10 @@ impl NowPlaying {
         } else {
             settings.mode
         };
-        let player = Self::spawn(&queue[index], &browser, viewport, mode, settings.gray);
+        let player = Self::spawn(&item, &browser, viewport, mode, settings.gray);
         let status = player.status();
         Self {
-            queue,
-            index,
+            item,
             player,
             status,
             fullscreen: false,
@@ -150,6 +152,9 @@ impl NowPlaying {
             flash: None,
             browser,
             viewport,
+            overlays: Vec::new(),
+            mini_picture: true,
+            picture_shown: true,
         }
     }
 
@@ -170,19 +175,16 @@ impl NowPlaying {
     }
 
     pub fn current(&self) -> &QueueItem {
-        &self.queue[self.index]
+        &self.item
     }
 
     pub fn output_lock(&self) -> Arc<Mutex<()>> {
         self.player.output_lock_handle()
     }
 
-    /// Refreshes the status; moves on to the next video when one ends.
+    /// Refreshes the status.
     pub fn tick(&mut self) {
         self.status = self.player.status();
-        if self.status.state == State::Ended && self.index + 1 < self.queue.len() {
-            self.go_to(self.index + 1);
-        }
         if self
             .flash
             .as_ref()
@@ -196,47 +198,63 @@ impl NowPlaying {
         self.flash = Some((message.into(), Instant::now() + Duration::from_millis(1500)));
     }
 
-    pub fn has_next(&self) -> bool {
-        self.index + 1 < self.queue.len()
+    /// Whether it has played long enough that "previous" means its start.
+    pub fn is_under_way(&self) -> bool {
+        self.status.position > Duration::from_secs(3)
     }
 
-    pub fn has_previous(&self) -> bool {
-        self.index > 0
-    }
-
-    pub fn next(&mut self) {
-        if self.has_next() {
-            self.go_to(self.index + 1);
-        }
-    }
-
-    /// Back to the start of this video, or (near its start) the one before.
-    pub fn previous(&mut self) {
-        if self.status.position > Duration::from_secs(3) || !self.has_previous() {
-            self.player.seek_to(0.0);
-            return;
-        }
-        self.go_to(self.index - 1);
-    }
-
-    /// Plays queue item `index`, keeping volume, mode and grayscale.
-    fn go_to(&mut self, index: usize) {
+    /// Plays another video, keeping volume, mode and grayscale.
+    pub fn play(&mut self, item: QueueItem) {
         self.player.stop();
-        self.index = index;
+        self.item = item;
         self.player = Self::spawn(
-            &self.queue[index],
+            &self.item,
             &self.browser,
             self.viewport,
-            self.mode,
+            self.shown_mode(),
             self.gray,
         );
+        if !self.overlays.is_empty() {
+            self.player.set_overlays(&self.overlays);
+        }
+        self.apply_volume();
+        self.status = self.player.status();
+    }
+
+    /// Sets the volume and mute of another player, such as the last one's.
+    pub fn set_volume(&mut self, volume: f64, muted: bool) {
+        self.volume = volume;
+        self.muted = muted;
+        self.apply_volume();
+    }
+
+    /// Tells a new player the volume.
+    fn apply_volume(&self) {
         if self.volume != 100.0 {
             self.player.set_volume(self.volume);
         }
         if self.muted {
             self.player.toggle_mute();
         }
-        self.status = self.player.status();
+    }
+
+    /// The mode to draw in now. A hidden picture is in a text mode, whose
+    /// cells can be covered; real pixels would show.
+    fn shown_mode(&self) -> u32 {
+        if self.picture_shown {
+            self.mode
+        } else {
+            self.text_mode
+        }
+    }
+
+    /// Shows or hides the picture; the sound plays on. While hidden, the host
+    /// covers the viewport with an overlay.
+    pub fn show_picture(&mut self, shown: bool) {
+        if shown != self.picture_shown {
+            self.picture_shown = shown;
+            self.player.set_mode(self.shown_mode());
+        }
     }
 
     /// Moves the video (layout change, resize, fullscreen).
@@ -255,8 +273,13 @@ impl NowPlaying {
         self.player.redraw();
     }
 
-    pub fn set_overlays(&self, overlays: &[Rect]) {
-        self.player.set_overlays(overlays);
+    pub fn overlays(&self) -> &[Rect] {
+        &self.overlays
+    }
+
+    pub fn set_overlays(&mut self, overlays: Vec<Rect>) {
+        self.player.set_overlays(&overlays);
+        self.overlays = overlays;
     }
 
     pub fn toggle_pause(&self) {
@@ -304,7 +327,7 @@ impl NowPlaying {
             self.text_mode = mode;
         }
         self.mode = mode;
-        self.player.set_mode(mode);
+        self.player.set_mode(self.shown_mode());
         self.say(format!("Display: {}", mode_label(mode)));
         self.save_settings();
     }

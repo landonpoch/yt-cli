@@ -8,15 +8,20 @@ use ratatui::{
 
 use crate::ui::theme;
 
-pub fn render(frame: &mut Frame, area: Rect) {
+/// Where the popup goes.
+pub fn popup_area(area: Rect) -> Rect {
     let width = 36.min(area.width);
     let height = 6.min(area.height);
-    let popup = Rect::new(
+    Rect::new(
         area.x + (area.width - width) / 2,
         area.y + (area.height - height) / 2,
         width,
         height,
-    );
+    )
+}
+
+pub fn render(frame: &mut Frame, area: Rect) {
+    let popup = popup_area(area);
     frame.render_widget(Clear, popup);
 
     let text = vec![
