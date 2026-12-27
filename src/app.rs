@@ -1999,7 +1999,7 @@ impl App {
             overlays.push(ui::confirm::popup_area(area));
         }
         if let Some(mini) = mini.filter(|m| m.picture.is_none()) {
-            overlays.push(ui::mini::parking_rect(mini.strip));
+            overlays.push(ui::mini::parking_rect(mini.player));
         }
         Ok(overlays.into_iter().map(ui::player::to_tplay).collect())
     }
@@ -2058,7 +2058,7 @@ impl App {
         let (rect, shown) = match self.mini_areas(area) {
             Some(mini) => (
                 mini.picture
-                    .unwrap_or_else(|| ui::mini::parking_rect(mini.strip)),
+                    .unwrap_or_else(|| ui::mini::parking_rect(mini.player)),
                 mini.picture.is_some(),
             ),
             None => {
