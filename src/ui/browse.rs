@@ -307,10 +307,13 @@ fn render_saved_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     if channels.is_empty() {
         items.push(Line::from(Span::styled(
-            "  Press S on a channel",
+            "  Press S on a video",
             theme::dim(),
         )));
-        items.push(Line::from(Span::styled("  to follow it", theme::dim())));
+        items.push(Line::from(Span::styled(
+            "  to follow the channel",
+            theme::dim(),
+        )));
     }
 
     frame.render_widget(Paragraph::new(items), inner);
@@ -680,17 +683,17 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     {
         vec![message]
     } else {
-        let hints: &[(&str, &str)] = if app.search_active {
-            &[("enter", "search"), ("esc", "cancel")]
+        let hints: Vec<(&str, &str)> = if app.search_active {
+            vec![("enter", "search"), ("esc", "cancel")]
         } else if app.videos.is_empty() {
-            &[
+            vec![
                 ("/", "search"),
                 ("tab", "tabs"),
                 ("?", "help"),
                 ("esc", "quit"),
             ]
         } else {
-            &[
+            let mut hints = vec![
                 ("enter", "play"),
                 ("a", "play all"),
                 ("j k", "move"),
@@ -699,7 +702,12 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
                 ("c", "channel"),
                 ("/", "search"),
                 ("?", "help"),
-            ]
+            ];
+            // Early in the list, so it still shows in a narrow window.
+            if let Some(label) = app.follow_hint() {
+                hints.insert(2, ("S", label));
+            }
+            hints
         };
         let room = (area.width as usize).saturating_sub(right_width + 1);
         let mut spans = Vec::new();

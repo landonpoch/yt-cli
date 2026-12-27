@@ -859,6 +859,9 @@ impl App {
             KeyCode::Char('s') => {
                 self.toggle_save();
             }
+            KeyCode::Char('S') => {
+                self.toggle_save_channel();
+            }
             KeyCode::Char('y') => {
                 self.copy_url_detail();
             }
@@ -1255,24 +1258,51 @@ impl App {
         }
     }
 
+    /// The channel that `S` follows: the one being browsed, or else the one
+    /// that made the selected video.
+    fn current_channel(&self) -> Option<(&str, &str)> {
+        if self.screen == Screen::Detail {
+            let detail = self.detail.as_ref()?;
+            return Some((detail.channel.as_deref()?, detail.channel_url.as_deref()?));
+        }
+        if let Some(BrowseContext::Channel { name, url, .. }) = &self.context
+            // Playlists are browsed as channels too, but can't be followed.
+            && !url.contains("playlist?list=")
+        {
+            return Some((name, url));
+        }
+        let video = self.videos.get(self.selected_index)?;
+        Some((video.channel.as_deref()?, video.channel_url.as_deref()?))
+    }
+
+    /// What `S` does now, for the key hints; None when there's no channel.
+    pub fn follow_hint(&self) -> Option<&'static str> {
+        let (_, url) = self.current_channel()?;
+        Some(if self.cache.is_channel_saved(url) {
+            "unfollow"
+        } else {
+            "follow"
+        })
+    }
+
     fn toggle_save_channel(&mut self) {
         use crate::data::cache::SavedChannel;
-        let (name, url) = match &self.context {
-            Some(BrowseContext::Channel { name, url, .. }) => (name.clone(), url.clone()),
-            _ => {
-                self.error_message = Some("Not in a channel view".to_string());
-                return;
-            }
+        let Some((name, url)) = self
+            .current_channel()
+            .map(|(name, url)| (name.to_string(), url.to_string()))
+        else {
+            self.error_message = Some("No channel to follow here".to_string());
+            return;
         };
         if self.cache.is_channel_saved(&url) {
             self.cache.unsave_channel(&url);
-            self.error_message = Some(format!("Unfollowed {name}"));
+            self.notice = Some(format!("Unfollowed {name}"));
         } else {
             self.cache.save_channel(&SavedChannel {
                 name: name.clone(),
                 url: url.clone(),
             });
-            self.error_message = Some(format!("Following {name}!"));
+            self.notice = Some(format!("Following {name}"));
         }
     }
 
