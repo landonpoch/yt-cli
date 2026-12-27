@@ -1,6 +1,7 @@
 //! Colors and small building blocks shared by every screen, so the app
 //! looks like one thing.
 
+use crate::download::{Download, Progress};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::Span,
@@ -54,7 +55,21 @@ pub fn hint(key: &str, label: &str) -> [Span<'static>; 2] {
     ]
 }
 
-/// The app's mark: a red play badge.
+/// How far the running downloads are, for the status bar.
+pub fn downloads(downloads: &[Download]) -> Option<Span<'static>> {
+    let first = downloads.first()?;
+    let progress = match first.progress {
+        Progress::Starting => "…".to_string(),
+        Progress::Percent(percent) => format!("{percent:.0}%"),
+        Progress::Finishing => "finishing".to_string(),
+    };
+    let text = match downloads.len() {
+        1 => format!("↓ {progress}  "),
+        n => format!("↓ {progress} (1 of {n})  "),
+    };
+    Some(Span::styled(text, Style::default().fg(INFO)))
+}
+
 /// A status bar message: an error, or else a confirmation.
 pub fn status_message(error: Option<&str>, notice: Option<&str>) -> Option<Span<'static>> {
     match (error, notice) {
@@ -70,6 +85,7 @@ pub fn status_message(error: Option<&str>, notice: Option<&str>) -> Option<Span<
     }
 }
 
+/// The app's mark: a red play badge.
 pub fn brand() -> Span<'static> {
     Span::styled(
         " ▶ yt-cli ",

@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 use crate::data::cache::Cache;
 use crate::data::models::{ChannelInfo, VideoDetail, VideoEntry};
 use crate::data::ytdlp;
+use crate::download::{self, Download, DownloadEvent, Progress};
 use crate::event::DataResult;
 use crate::lineup::Lineup;
 use crate::playback::{NowPlaying, QueueItem};
@@ -284,6 +285,10 @@ pub struct App {
     load_id: u64,
     pub thumb_tx: mpsc::Sender<ThumbnailEvent>,
     thumb_rx: mpsc::Receiver<ThumbnailEvent>,
+    /// The downloads running now, oldest first.
+    pub downloads: Vec<Download>,
+    download_tx: mpsc::Sender<DownloadEvent>,
+    download_rx: mpsc::Receiver<DownloadEvent>,
     pub cache: Cache,
 }
 
@@ -297,6 +302,7 @@ impl App {
     ) -> Result<Self> {
         let (data_tx, data_rx) = mpsc::channel(16);
         let (thumb_tx, thumb_rx) = mpsc::channel(64);
+        let (download_tx, download_rx) = mpsc::channel(64);
         let cache = Cache::new()?;
         Ok(Self {
             videos: Vec::new(),
@@ -343,6 +349,9 @@ impl App {
             load_id: 0,
             thumb_tx,
             thumb_rx,
+            downloads: Vec::new(),
+            download_tx,
+            download_rx,
             cache,
         })
     }
@@ -388,7 +397,7 @@ impl App {
                         ui::queue::render(frame, self, area);
                     }
                     if self.show_quit_confirm {
-                        ui::confirm::render(frame, area);
+                        ui::confirm::render(frame, area, self.downloads.len());
                     }
                 })?;
             }
@@ -428,6 +437,9 @@ impl App {
                 }
                 Some(thumb_event) = self.thumb_rx.recv() => {
                     self.handle_thumbnail_event(thumb_event);
+                }
+                Some(event) = self.download_rx.recv() => {
+                    self.handle_download_event(event);
                 }
             }
         }
@@ -753,6 +765,15 @@ impl App {
             }
             KeyCode::Char('e') => self.enqueue_selected(false),
             KeyCode::Char('E') => self.enqueue_selected(true),
+            KeyCode::Char('D') => match self.selected_item() {
+                Some(item) => self.download(item),
+                None => {
+                    if !self.videos.is_empty() {
+                        self.error_message =
+                            Some("Only videos can be downloaded; open this first".to_string());
+                    }
+                }
+            },
             KeyCode::Char('j') | KeyCode::Down => {
                 if self.is_welcome_screen() {
                     let history_len = self.cache.load_search_history().len();
@@ -917,6 +938,11 @@ impl App {
             }
             KeyCode::Char('e') => self.enqueue_detail(false),
             KeyCode::Char('E') => self.enqueue_detail(true),
+            KeyCode::Char('D') => {
+                if let Some(item) = self.detail_item() {
+                    self.download(item);
+                }
+            }
             KeyCode::Char('s') => {
                 self.toggle_save();
             }
@@ -2031,20 +2057,31 @@ impl App {
         }
     }
 
+    /// The selected entry of the list, if it's a video.
+    fn selected_item(&self) -> Option<QueueItem> {
+        let video = self.videos.get(self.selected_index)?;
+        Some(QueueItem {
+            url: video.is_video().then(|| video.youtube_url()).flatten()?,
+            title: video.display_title().to_string(),
+            channel: video.channel.clone(),
+        })
+    }
+
+    /// The video whose details show.
+    fn detail_item(&self) -> Option<QueueItem> {
+        let detail = self.detail.as_ref()?;
+        Some(QueueItem {
+            url: detail.youtube_url()?,
+            title: detail.title.clone().unwrap_or_default(),
+            channel: detail.channel.clone(),
+        })
+    }
+
     /// Queues the selected video: to play next (`first`), or last.
     fn enqueue_selected(&mut self, first: bool) {
-        let Some(video) = self.videos.get(self.selected_index) else {
-            return;
-        };
-        match video.is_video().then(|| video.youtube_url()).flatten() {
-            Some(url) => {
-                let item = QueueItem {
-                    url,
-                    title: video.display_title().to_string(),
-                    channel: video.channel.clone(),
-                };
-                self.enqueue(item, first);
-            }
+        match self.selected_item() {
+            Some(item) => self.enqueue(item, first),
+            None if self.videos.is_empty() => {}
             None => {
                 self.error_message = Some("Only videos can be queued; open this first".to_string());
             }
@@ -2053,16 +2090,68 @@ impl App {
 
     /// Queues the video whose details show.
     fn enqueue_detail(&mut self, first: bool) {
-        let Some(detail) = self.detail.as_ref() else {
-            return;
-        };
-        if let Some(url) = detail.youtube_url() {
-            let item = QueueItem {
-                url,
-                title: detail.title.clone().unwrap_or_default(),
-                channel: detail.channel.clone(),
-            };
+        if let Some(item) = self.detail_item() {
             self.enqueue(item, first);
+        }
+    }
+
+    /// Downloads a video into the current directory, in the background.
+    fn download(&mut self, item: QueueItem) {
+        if self.downloads.iter().any(|d| d.url == item.url) {
+            self.announce("Already downloading this".to_string());
+            return;
+        }
+        let directory = std::env::current_dir()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|_| "the current directory".to_string());
+        self.announce(format!("Downloading to {directory}"));
+        download::start(
+            item.url.clone(),
+            self.browser.clone(),
+            self.download_tx.clone(),
+        );
+        self.downloads.push(Download {
+            url: item.url,
+            title: item.title,
+            progress: Progress::Starting,
+        });
+    }
+
+    fn handle_download_event(&mut self, event: DownloadEvent) {
+        match event {
+            DownloadEvent::Progress { url, percent } => {
+                if let Some(download) = self.downloads.iter_mut().find(|d| d.url == url) {
+                    download.progress.update(percent);
+                }
+            }
+            DownloadEvent::Done { url, result } => {
+                let Some(at) = self.downloads.iter().position(|d| d.url == url) else {
+                    return;
+                };
+                let title = self.downloads.remove(at).title;
+                match result {
+                    Ok(file) => self.announce(format!("Downloaded {file}")),
+                    Err(error) => {
+                        let message = format!("Couldn't download {title}: {error}");
+                        if self.screen == Screen::Player {
+                            self.announce(message);
+                        } else {
+                            self.error_message = Some(message);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Shows a notice in the status bar, and at full size by the controls.
+    fn announce(&mut self, message: String) {
+        if self.screen == Screen::Player
+            && let Some(np) = self.now_playing.as_mut()
+        {
+            np.say(message);
+        } else {
+            self.notice = Some(message);
         }
     }
 
@@ -2285,6 +2374,10 @@ impl App {
             KeyCode::Char('v') => np.toggle_pixels(),
             KeyCode::Char('f') => np.fullscreen = !np.fullscreen,
             KeyCode::Char('b') => self.minimize_player(),
+            KeyCode::Char('D') => {
+                let item = np.current().clone();
+                self.download(item);
+            }
             KeyCode::Char(digit @ '0'..='9') => np.set_mode(digit as u32 - '0' as u32),
             // Shift+1 to Shift+9: jump to 10% .. 90%.
             KeyCode::Char(c @ ('!' | '@' | '#' | '$' | '%' | '^' | '&' | '*' | '(')) => {

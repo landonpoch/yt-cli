@@ -210,12 +210,16 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
         frame.render_widget(Paragraph::new(Line::from(message)), area);
         return;
     }
+    if let Some(progress) = theme::downloads(&app.downloads) {
+        frame.render_widget(Line::from(progress).alignment(Alignment::Right), area);
+    }
     let mut hints = vec![
         theme::hint("enter", "play"),
         theme::hint("e", "queue"),
         theme::hint("j k", "scroll"),
         theme::hint("c", "channel"),
         theme::hint("s", app.save_hint()),
+        theme::hint("D", "download"),
         theme::hint("y", "copy link"),
         theme::hint("esc", "back"),
     ];

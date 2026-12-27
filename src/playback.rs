@@ -194,7 +194,8 @@ impl NowPlaying {
         }
     }
 
-    fn say(&mut self, message: impl Into<String>) {
+    /// Shows a short message by the controls.
+    pub fn say(&mut self, message: impl Into<String>) {
         self.flash = Some((message.into(), Instant::now() + Duration::from_millis(1500)));
     }
 

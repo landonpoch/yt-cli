@@ -659,6 +659,7 @@ fn render_centered(frame: &mut Frame, area: Rect, lines: Vec<Line>) {
 fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     // Right: page, and which player plays videos (p switches).
     let mut right = Vec::new();
+    right.extend(theme::downloads(&app.downloads));
     if !app.videos.is_empty() && !app.search_active {
         right.push(Span::styled(
             format!("page {}  ", app.current_page),
@@ -678,7 +679,12 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     let left: Vec<Span> = if let Some(message) =
         theme::status_message(app.error_message.as_deref(), app.notice.as_deref())
     {
-        vec![message]
+        // Clear of what's on the right.
+        let room = (area.width as usize).saturating_sub(right_width + 1);
+        vec![Span::styled(
+            ui::truncate(&message.content, room),
+            message.style,
+        )]
     } else {
         let hints: Vec<(&str, &str)> = if app.search_active {
             vec![("enter", "search"), ("esc", "cancel")]
@@ -702,6 +708,7 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
                 ("j k", "move"),
                 ("h l", "page"),
                 ("d", "details"),
+                ("D", "download"),
                 ("c", "channel"),
                 ("/", "search"),
                 ("?", "help"),

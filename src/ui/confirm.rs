@@ -20,14 +20,19 @@ pub fn popup_area(area: Rect) -> Rect {
     )
 }
 
-pub fn render(frame: &mut Frame, area: Rect) {
+/// `downloads`: how many are running, which quitting stops.
+pub fn render(frame: &mut Frame, area: Rect, downloads: usize) {
     let popup = popup_area(area);
     frame.render_widget(Clear, popup);
 
     let text = vec![
         Line::from(""),
         Line::from(Span::styled("Quit yt-cli?", theme::title())),
-        Line::from(""),
+        match downloads {
+            0 => Line::from(""),
+            1 => Line::styled("A download will stop.", theme::muted()),
+            n => Line::styled(format!("{n} downloads will stop."), theme::muted()),
+        },
         Line::from(
             [theme::hint("enter", "quit"), theme::hint("esc", "stay")]
                 .into_iter()
