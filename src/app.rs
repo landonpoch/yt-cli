@@ -628,6 +628,7 @@ impl App {
                             let channels = self.cache.load_saved_channels();
                             if let Some(ch) = channels.get(self.saved_channel_idx - 1) {
                                 self.cache.unsave_channel(&ch.url);
+                                self.forget_loaded_feed();
                                 let new_channels = self.cache.load_saved_channels();
                                 let total = new_channels.len() + 1;
                                 if self.saved_channel_idx >= total {
@@ -938,11 +939,7 @@ impl App {
                         .iter()
                         .map(|c| (c.name.clone(), c.url.clone()))
                         .collect();
-                    let tx = self.data_tx.clone();
-                    tokio::spawn(async move {
-                        let feed = crate::data::rss::fetch_recent_feed(&channel_pairs).await;
-                        let _ = tx.send(DataResult::SearchResults(feed)).await;
-                    });
+                    self.fetch_recent(channel_pairs);
                 }
             }
             Tab::Saved => {
@@ -1237,23 +1234,14 @@ impl App {
             // "Saved Videos" — show bookmarked videos
             self.videos = self.cache.load_saved_videos();
         } else {
-            // A channel selected — fetch recent videos via RSS (fast, no auth)
+            // A channel selected — fetch recent videos
             let ch_idx = self.saved_channel_idx - 1;
             if let Some(ch) = channels.get(ch_idx) {
                 self.loading = true;
                 self.videos.clear();
                 let url = ch.url.clone();
                 let name = ch.name.clone();
-                let tx = self.data_tx.clone();
-                tokio::spawn(async move {
-                    let mut videos = crate::data::rss::fetch_channel_rss(&url).await;
-                    for v in &mut videos {
-                        if v.channel.is_none() {
-                            v.channel = Some(name.clone());
-                        }
-                    }
-                    let _ = tx.send(DataResult::SearchResults(videos)).await;
-                });
+                self.fetch_recent(vec![(name, url)]);
             }
         }
     }
@@ -1285,6 +1273,25 @@ impl App {
         })
     }
 
+    /// Load the recent videos of these channels, given as (name, URL).
+    fn fetch_recent(&self, channels: Vec<(String, String)>) {
+        let tx = self.data_tx.clone();
+        let browser = self.browser.clone();
+        tokio::spawn(async move {
+            let feed = crate::data::rss::fetch_recent_feed(channels, &browser).await;
+            let _ = tx.send(DataResult::SearchResults(feed.videos)).await;
+            if !feed.failed.is_empty() {
+                let message = format!("Couldn't load {}", feed.failed.join(", "));
+                let _ = tx.send(DataResult::Error(message)).await;
+            }
+        });
+    }
+
+    /// Load the Feed tab afresh next time: the followed channels changed.
+    fn forget_loaded_feed(&mut self) {
+        self.saved_tab_state.remove(&(Tab::Feed as u8));
+    }
+
     fn toggle_save_channel(&mut self) {
         use crate::data::cache::SavedChannel;
         let Some((name, url)) = self
@@ -1294,6 +1301,7 @@ impl App {
             self.error_message = Some("No channel to follow here".to_string());
             return;
         };
+        self.forget_loaded_feed();
         if self.cache.is_channel_saved(&url) {
             self.cache.unsave_channel(&url);
             self.notice = Some(format!("Unfollowed {name}"));
@@ -1326,7 +1334,9 @@ impl App {
     }
 
     fn next_page(&mut self) {
-        if self.context.is_none() || self.loading {
+        // The feed is one long list, already loaded.
+        let in_feed = matches!(self.context, Some(BrowseContext::Feed { tab: Tab::Feed }));
+        if self.context.is_none() || self.loading || in_feed {
             return;
         }
         self.current_page += 1;

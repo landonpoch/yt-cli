@@ -467,6 +467,10 @@ fn render_video_list(frame: &mut Frame, app: &mut App, area: Rect) {
         let (msg, tip) = match app.active_tab {
             Tab::Search => ("No results", "Try other words — press / to search"),
             Tab::Saved => ("No saved videos yet", "Press s on any video to save it"),
+            Tab::Feed => (
+                "Nothing here yet",
+                "Press S on a video to follow its channel",
+            ),
             _ => ("Nothing here yet", ""),
         };
         let mut lines = vec![Line::from(Span::styled(msg, theme::text()))];
