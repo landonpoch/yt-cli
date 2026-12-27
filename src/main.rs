@@ -11,7 +11,7 @@ use clap::Parser;
 use color_eyre::eyre::Result;
 
 #[derive(Parser)]
-#[command(name = "yt-cli", about = "Browse YouTube from the terminal")]
+#[command(name = "yt-cli", version = env!("BUILD_VERSION"), about = "Browse YouTube from the terminal")]
 struct Args {
     /// Initial search query
     query: Option<String>,
