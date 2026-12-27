@@ -8,7 +8,7 @@ use ratatui::{
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, BrowseContext, Hit, HitArea, Tab};
+use crate::app::{App, BrowseContext, Hit, HitArea, SAVED_LISTS, Tab};
 use crate::ui;
 use crate::ui::theme;
 
@@ -285,25 +285,27 @@ fn render_saved_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         }
     };
 
-    // Click targets: "Saved videos" is line 1, the channels from line 4.
-    app.hits.push(HitArea {
-        area: Rect::new(inner.x, inner.y + 1, inner.width, 1),
-        hit: Hit::SavedEntry(0),
-    });
-    for i in 0..channels.len() {
+    // Click targets: the saved lists are lines 1 and 2, the channels from 5.
+    for i in 0..SAVED_LISTS + channels.len() {
+        // Below the lists: a blank line and the "Following" heading.
+        let gap = if i < SAVED_LISTS { 1 } else { 3 };
         app.hits.push(HitArea {
-            area: Rect::new(inner.x, inner.y + 4 + i as u16, inner.width, 1),
-            hit: Hit::SavedEntry(i + 1),
+            area: Rect::new(inner.x, inner.y + gap + i as u16, inner.width, 1),
+            hit: Hit::SavedEntry(i),
         });
     }
     let mut items: Vec<Line> = vec![
         heading("Library"),
         entry("Saved videos", app.saved_channel_idx == 0),
+        entry("Saved playlists", app.saved_channel_idx == 1),
     ];
     items.push(Line::from(""));
     items.push(heading("Following"));
     for (i, ch) in channels.iter().enumerate() {
-        items.push(entry(ch.name.as_str(), app.saved_channel_idx == i + 1));
+        items.push(entry(
+            ch.name.as_str(),
+            app.saved_channel_idx == i + SAVED_LISTS,
+        ));
     }
     if channels.is_empty() {
         items.push(Line::from(Span::styled(
@@ -466,6 +468,10 @@ fn render_video_list(frame: &mut Frame, app: &mut App, area: Rect) {
         }
         let (msg, tip) = match app.active_tab {
             Tab::Search => ("No results", "Try other words — press / to search"),
+            Tab::Saved if app.saved_channel_idx == 1 => (
+                "No saved playlists yet",
+                "Press s on a playlist to save it — find some with / and :playlists",
+            ),
             Tab::Saved => ("No saved videos yet", "Press s on any video to save it"),
             Tab::Feed => (
                 "Nothing here yet",
@@ -697,8 +703,13 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
                 ("esc", "quit"),
             ]
         } else {
+            let playlist = app
+                .videos
+                .get(app.selected_index)
+                .is_some_and(|v| v.is_playlist());
             let mut hints = vec![
-                ("enter", "play"),
+                ("enter", if playlist { "open" } else { "play" }),
+                ("s", app.save_hint()),
                 ("a", "play all"),
                 ("j k", "move"),
                 ("h l", "page"),

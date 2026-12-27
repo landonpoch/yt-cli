@@ -17,7 +17,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("h l  ← →", "Previous / next page"),
             ("Tab  Shift+Tab", "Next / previous tab"),
             ("1 … 5", "Jump to a tab"),
-            ("/", "Search"),
+            ("/", "Search (end with :playlists, :long, :hd)"),
             ("Esc", "Back / close"),
             ("Mouse", "Click select, double-click play, wheel move"),
         ],
@@ -35,8 +35,8 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
     (
         "Library",
         &[
-            ("s", "Save / unsave video"),
-            ("S", "Follow / unfollow channel"),
+            ("s", "Save / unsave video or playlist"),
+            ("S", "Follow channel / save open playlist"),
             ("c", "Open channel"),
         ],
     ),

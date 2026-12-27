@@ -256,7 +256,10 @@ impl VideoEntry {
     }
 
     pub fn display_channel(&self) -> &str {
-        if self.is_playlist() && self.channel.is_none() {
+        // yt-dlp gives a playlist on a channel's page the text of its link.
+        if self.is_playlist()
+            && matches!(self.channel.as_deref(), None | Some("View full playlist"))
+        {
             return "Playlist";
         }
         if self.is_channel() && self.channel.is_none() {

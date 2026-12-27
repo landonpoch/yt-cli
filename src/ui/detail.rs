@@ -214,7 +214,7 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
         theme::hint("enter", "play"),
         theme::hint("j k", "scroll"),
         theme::hint("c", "channel"),
-        theme::hint("s", "save"),
+        theme::hint("s", app.save_hint()),
         theme::hint("y", "copy link"),
         theme::hint("esc", "back"),
     ];
