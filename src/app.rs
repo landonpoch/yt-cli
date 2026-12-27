@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use color_eyre::eyre::Result;
-use crossterm::event::{self, Event, KeyCode, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::DefaultTerminal;
 use ratatui_image::picker::Picker;
 use tokio::sync::mpsc;
@@ -10,13 +10,15 @@ use crate::data::cache::Cache;
 use crate::data::models::{ChannelInfo, VideoDetail, VideoEntry};
 use crate::data::ytdlp;
 use crate::event::DataResult;
+use crate::playback::{NowPlaying, QueueItem};
 use crate::player;
 use crate::ui;
 use crate::ui::thumbnails::ThumbnailManager;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PlayerMode {
-    Tplay,
+    /// Plays inside the TUI (the tplay library).
+    Terminal,
     Mpv,
     Vlc,
 }
@@ -24,7 +26,7 @@ pub enum PlayerMode {
 impl PlayerMode {
     pub fn label(&self) -> &str {
         match self {
-            PlayerMode::Tplay => "tplay",
+            PlayerMode::Terminal => "terminal",
             PlayerMode::Mpv => "mpv",
             PlayerMode::Vlc => "vlc",
         }
@@ -38,6 +40,29 @@ impl PlayerMode {
     pub fn is_gui(&self) -> bool {
         matches!(self, PlayerMode::Mpv | PlayerMode::Vlc)
     }
+}
+
+/// What's under a screen position, recorded while drawing so mouse clicks
+/// can be matched to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    /// A root tab, by position (1-based, as its number key).
+    Tab(usize),
+    /// A channel's tab: 0 videos, 1 playlists, 2 shorts.
+    ChannelTab(usize),
+    /// A video in the list, by index.
+    Row(usize),
+    /// An entry of the Saved tab's sidebar (0: saved videos, then channels).
+    SavedEntry(usize),
+    /// The player's progress bar.
+    Progress,
+    /// The video itself.
+    Video,
+}
+
+pub struct HitArea {
+    pub area: ratatui::layout::Rect,
+    pub hit: Hit,
 }
 
 pub enum ThumbnailEvent {
@@ -54,11 +79,14 @@ pub enum ThumbnailEvent {
 pub enum Screen {
     Browse,
     Detail,
+    /// A video playing in the TUI.
+    Player,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Search,
+    Feed,
     Saved,
     Trending,
     Subscriptions,
@@ -68,7 +96,7 @@ pub enum Tab {
 
 impl Tab {
     pub fn visible_tabs(has_auth: bool) -> Vec<Tab> {
-        let mut tabs = vec![Tab::Search, Tab::Saved, Tab::Trending];
+        let mut tabs = vec![Tab::Search, Tab::Feed, Tab::Saved, Tab::Trending];
         if has_auth {
             tabs.extend_from_slice(&[Tab::Subscriptions, Tab::History, Tab::Liked]);
         }
@@ -78,6 +106,7 @@ impl Tab {
     pub fn label(&self) -> &str {
         match self {
             Tab::Search => "Search",
+            Tab::Feed => "Feed",
             Tab::Saved => "Saved",
             Tab::Trending => "Trending",
             Tab::Subscriptions => "Subscriptions",
@@ -88,7 +117,7 @@ impl Tab {
 
     pub fn feed_url(&self) -> Option<&str> {
         match self {
-            Tab::Search | Tab::Saved => None,
+            Tab::Search | Tab::Feed | Tab::Saved => None,
             Tab::Trending => Some("https://www.youtube.com/feed/trending"),
             Tab::Subscriptions => Some("https://www.youtube.com/feed/subscriptions"),
             Tab::History => Some("https://www.youtube.com/feed/history"),
@@ -132,8 +161,12 @@ impl ChannelTab {
 
 #[derive(Clone)]
 pub enum BrowseContext {
-    Search { query: String },
-    Feed { tab: Tab },
+    Search {
+        query: String,
+    },
+    Feed {
+        tab: Tab,
+    },
     Channel {
         name: String,
         url: String,
@@ -147,9 +180,7 @@ impl BrowseContext {
             BrowseContext::Search { query } => format!("Results for: {query}"),
             BrowseContext::Feed { tab } => tab.label().to_string(),
             BrowseContext::Channel {
-                name,
-                channel_tab,
-                ..
+                name, channel_tab, ..
             } => {
                 let tabs = ["Videos", "Playlists", "Shorts"];
                 let active = match channel_tab {
@@ -177,17 +208,23 @@ impl BrowseContext {
 pub struct App {
     pub videos: Vec<VideoEntry>,
     pub selected_index: usize,
+    /// First video shown in the list (the list scrolls only to keep the
+    /// selection on screen).
+    pub list_scroll: usize,
     pub search_input: String,
     pub search_active: bool,
     pub loading: bool,
     pub error_message: Option<String>,
+    /// A confirmation shown in the status bar until the next key.
+    pub notice: Option<String>,
     pub results_per_page: usize,
     pub current_page: usize,
     pub active_tab: Tab,
     pub context: Option<BrowseContext>,
     pub context_stack: Vec<(BrowseContext, Vec<VideoEntry>, usize, usize)>,
     /// Saved state per tab: (videos, selected_index, page, context)
-    saved_tab_state: std::collections::HashMap<u8, (Vec<VideoEntry>, usize, usize, Option<BrowseContext>)>,
+    saved_tab_state:
+        std::collections::HashMap<u8, (Vec<VideoEntry>, usize, usize, Option<BrowseContext>)>,
     pub screen: Screen,
     pub channel_info: Option<ChannelInfo>,
     pub detail: Option<VideoDetail>,
@@ -201,6 +238,24 @@ pub struct App {
     pub show_help: bool,
     pub show_quit_confirm: bool,
     pub browser: Option<String>,
+    pub config: crate::config::Config,
+    /// The video playing in the TUI, and its queue.
+    pub now_playing: Option<NowPlaying>,
+    /// Clickable areas of the last frame drawn.
+    pub hits: Vec<HitArea>,
+    /// The last click (when, and on what), to tell double clicks.
+    last_click: Option<(std::time::Instant, Hit)>,
+    /// Dragging along the progress bar: where it would seek to.
+    pub drag_seek: Option<f64>,
+    /// The player's key help is open (drawn over the video).
+    pub player_help: bool,
+    /// Where to go back to when playback ends.
+    return_screen: Screen,
+    /// Clear and repaint the whole screen on the next draw (layout change).
+    repaint: bool,
+    /// The help popup just closed: release its area to the video after the
+    /// next draw has painted over it.
+    help_closed: bool,
     running: bool,
     data_tx: mpsc::Sender<DataResult>,
     data_rx: mpsc::Receiver<DataResult>,
@@ -215,6 +270,7 @@ impl App {
         picker: Option<Picker>,
         browser: Option<String>,
         available_players: Vec<PlayerMode>,
+        config: crate::config::Config,
     ) -> Result<Self> {
         let (data_tx, data_rx) = mpsc::channel(16);
         let (thumb_tx, thumb_rx) = mpsc::channel(64);
@@ -222,10 +278,12 @@ impl App {
         Ok(Self {
             videos: Vec::new(),
             selected_index: 0,
+            list_scroll: 0,
             search_input: String::new(),
             search_active: false,
             loading: false,
             error_message: None,
+            notice: None,
             results_per_page,
             current_page: 1,
             active_tab: Tab::Search,
@@ -245,6 +303,15 @@ impl App {
             show_help: false,
             show_quit_confirm: false,
             browser,
+            config,
+            now_playing: None,
+            hits: Vec::new(),
+            last_click: None,
+            drag_seek: None,
+            player_help: false,
+            return_screen: Screen::Browse,
+            repaint: false,
+            help_closed: false,
             running: true,
             data_tx,
             data_rx,
@@ -256,21 +323,50 @@ impl App {
 
     pub async fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         while self.running {
-            self.trigger_thumbnail_loads();
+            if self.screen == Screen::Player {
+                self.update_player(terminal)?;
+            } else {
+                self.trigger_thumbnail_loads();
+            }
 
-            terminal.draw(|frame| {
-                let area = frame.area();
-                match self.screen {
-                    Screen::Browse => ui::browse::render(frame, self, area),
-                    Screen::Detail => ui::detail::render(frame, self, area),
+            // While a video plays, tplay writes to the terminal too: hold its
+            // output lock while drawing so the two never interleave.
+            let output_lock = self.now_playing.as_ref().map(|np| np.output_lock());
+            {
+                let _guard = output_lock
+                    .as_ref()
+                    .map(|lock| lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+                if self.repaint {
+                    clear_screen(terminal)?;
                 }
-                if self.show_help {
-                    ui::help::render(frame, area);
+                // Recorded afresh by this frame's drawing.
+                self.hits.clear();
+                terminal.draw(|frame| {
+                    let area = frame.area();
+                    match self.screen {
+                        Screen::Browse => ui::browse::render(frame, self, area),
+                        Screen::Detail => ui::detail::render(frame, self, area),
+                        Screen::Player => ui::player::render(frame, self, area),
+                    }
+                    if self.show_help {
+                        ui::help::render(frame, area);
+                    }
+                    if self.show_quit_confirm {
+                        ui::confirm::render(frame, area);
+                    }
+                })?;
+            }
+            if let Some(np) = self.now_playing.as_ref() {
+                if self.repaint {
+                    // The screen was cleared: the video draws in full again.
+                    np.redraw();
                 }
-                if self.show_quit_confirm {
-                    ui::confirm::render(frame, area);
+                if self.help_closed {
+                    np.set_overlays(&[]);
                 }
-            })?;
+            }
+            self.repaint = false;
+            self.help_closed = false;
 
             tokio::select! {
                 event = tokio::task::spawn_blocking(|| {
@@ -296,7 +392,23 @@ impl App {
     }
 
     async fn handle_event(&mut self, event: Event, terminal: &mut DefaultTerminal) -> Result<()> {
+        if let Event::Mouse(mouse) = event {
+            return self.handle_mouse(mouse, terminal).await;
+        }
+        if let Event::Resize(..) = event {
+            // The font may have changed size: thumbnails are re-encoded for it.
+            if self.thumbnails.refresh_font_size() {
+                self.repaint = true;
+            }
+            return Ok(());
+        }
         if let Event::Key(key) = event {
+            if key.kind != KeyEventKind::Press {
+                return Ok(());
+            }
+            if self.screen == Screen::Player && !self.show_quit_confirm {
+                return self.handle_player_input(key, terminal);
+            }
             // Quit confirmation takes priority
             if self.show_quit_confirm {
                 match key.code {
@@ -323,6 +435,8 @@ impl App {
                     self.handle_detail_input(key.code, key.modifiers, terminal)
                         .await?;
                 }
+                // Handled above, before quit confirmation and help.
+                Screen::Player => {}
             }
         }
         Ok(())
@@ -356,16 +470,28 @@ impl App {
                 if !self.search_input.is_empty() {
                     self.cache.add_search_history(&self.search_input);
                     // If in a channel, search within that channel
-                    if let Some(BrowseContext::Channel { ref url, ref name, .. }) = self.context.clone() {
-                        let base_url = url.split("/videos").next()
+                    if let Some(BrowseContext::Channel {
+                        ref url, ref name, ..
+                    }) = self.context.clone()
+                    {
+                        let base_url = url
+                            .split("/videos")
+                            .next()
                             .or_else(|| url.split("/playlists").next())
                             .or_else(|| url.split("/shorts").next())
                             .or_else(|| url.split("/search").next())
                             .unwrap_or(&url);
-                        let search_url = format!("{base_url}/search?query={}", self.search_input.replace(' ', "+"));
+                        let search_url = format!(
+                            "{base_url}/search?query={}",
+                            self.search_input.replace(' ', "+")
+                        );
                         // Push current state so Esc goes back
                         self.context_stack.push((
-                            BrowseContext::Channel { name: name.clone(), url: url.clone(), channel_tab: ChannelTab::Videos },
+                            BrowseContext::Channel {
+                                name: name.clone(),
+                                url: url.clone(),
+                                channel_tab: ChannelTab::Videos,
+                            },
                             self.videos.clone(),
                             self.selected_index,
                             self.current_page,
@@ -414,9 +540,8 @@ impl App {
         modifiers: KeyModifiers,
         terminal: &mut DefaultTerminal,
     ) -> Result<()> {
-        if self.error_message.is_some() {
-            self.error_message = None;
-        }
+        self.error_message = None;
+        self.notice = None;
 
         // Saved tab sidebar navigation — only when still on the saved feed, not after entering a channel
         let on_saved_feed = self.active_tab == Tab::Saved
@@ -453,7 +578,8 @@ impl App {
                 let total = channels.len() + 1; // +1 for "Saved Videos"
                 match key {
                     KeyCode::Char('j') | KeyCode::Down => {
-                        self.saved_channel_idx = (self.saved_channel_idx + 1).min(total.saturating_sub(1));
+                        self.saved_channel_idx =
+                            (self.saved_channel_idx + 1).min(total.saturating_sub(1));
                         self.load_saved_selection();
                     }
                     KeyCode::Char('k') | KeyCode::Up => {
@@ -492,6 +618,24 @@ impl App {
                             });
                             self.saved_focus_right = false;
                             self.trigger_fetch();
+                        }
+                    }
+                    KeyCode::Char('x') | KeyCode::Char('d') => {
+                        // Remove channel or saved video
+                        if self.saved_channel_idx == 0 {
+                            // Can't delete "Saved Videos" section
+                        } else {
+                            let channels = self.cache.load_saved_channels();
+                            if let Some(ch) = channels.get(self.saved_channel_idx - 1) {
+                                self.cache.unsave_channel(&ch.url);
+                                let new_channels = self.cache.load_saved_channels();
+                                let total = new_channels.len() + 1;
+                                if self.saved_channel_idx >= total {
+                                    self.saved_channel_idx = total.saturating_sub(1);
+                                }
+                                self.load_saved_selection();
+                                self.error_message = Some("Channel removed".to_string());
+                            }
                         }
                     }
                     KeyCode::Tab => self.next_tab(),
@@ -596,7 +740,11 @@ impl App {
             KeyCode::Char(ch @ '1'..='9') => {
                 let idx = (ch as usize) - ('1' as usize);
                 if matches!(self.context, Some(BrowseContext::Channel { .. })) {
-                    let channel_tabs = [ChannelTab::Videos, ChannelTab::Playlists, ChannelTab::Shorts];
+                    let channel_tabs = [
+                        ChannelTab::Videos,
+                        ChannelTab::Playlists,
+                        ChannelTab::Shorts,
+                    ];
                     if let Some(&tab) = channel_tabs.get(idx) {
                         self.set_channel_tab(tab);
                     }
@@ -661,9 +809,8 @@ impl App {
         modifiers: KeyModifiers,
         terminal: &mut DefaultTerminal,
     ) -> Result<()> {
-        if self.error_message.is_some() {
-            self.error_message = None;
-        }
+        self.error_message = None;
+        self.notice = None;
 
         match key {
             KeyCode::Esc | KeyCode::Backspace => {
@@ -775,11 +922,30 @@ impl App {
                     self.trigger_fetch();
                 }
             }
+            Tab::Feed => {
+                // Aggregated recent feed from all followed channels
+                self.context = Some(BrowseContext::Feed { tab });
+                let channels = self.cache.load_saved_channels();
+                if channels.is_empty() {
+                    self.videos.clear();
+                } else {
+                    self.loading = true;
+                    self.videos.clear();
+                    let channel_pairs: Vec<(String, String)> = channels
+                        .iter()
+                        .map(|c| (c.name.clone(), c.url.clone()))
+                        .collect();
+                    let tx = self.data_tx.clone();
+                    tokio::spawn(async move {
+                        let feed = crate::data::rss::fetch_recent_feed(&channel_pairs).await;
+                        let _ = tx.send(DataResult::SearchResults(feed)).await;
+                    });
+                }
+            }
             Tab::Saved => {
                 self.context = Some(BrowseContext::Feed { tab });
                 self.saved_channel_idx = 0;
                 self.saved_focus_right = false;
-                // Load saved videos by default (the "Saved Videos" entry)
                 self.videos = self.cache.load_saved_videos();
                 self.selected_index = 0;
             }
@@ -849,7 +1015,11 @@ impl App {
                         Err(e) => DataResult::Error(e.to_string()),
                     }
                 }
-                BrowseContext::Channel { ref url, channel_tab, .. } => {
+                BrowseContext::Channel {
+                    ref url,
+                    channel_tab,
+                    ..
+                } => {
                     // Playlist URLs go directly to fetch_feed, channel URLs use fetch_channel_videos
                     if url.contains("playlist?list=") {
                         match ytdlp::fetch_feed(url, count, page, &browser).await {
@@ -859,7 +1029,9 @@ impl App {
                     } else {
                         let path = channel_tab.url_path();
                         match ytdlp::fetch_channel_videos(url, path, count, page, &browser).await {
-                            Ok(result) => DataResult::ChannelResults(result.videos, result.channel_info),
+                            Ok(result) => {
+                                DataResult::ChannelResults(result.videos, result.channel_info)
+                            }
                             Err(e) => DataResult::Error(e.to_string()),
                         }
                     }
@@ -1053,27 +1225,25 @@ impl App {
         self.selected_index = 0;
 
         if self.saved_channel_idx == 0 {
-            // "Saved Videos" selected
+            // "Saved Videos" — show bookmarked videos
             self.videos = self.cache.load_saved_videos();
         } else {
-            // A channel selected — fetch its videos
+            // A channel selected — fetch recent videos via RSS (fast, no auth)
             let ch_idx = self.saved_channel_idx - 1;
             if let Some(ch) = channels.get(ch_idx) {
                 self.loading = true;
                 self.videos.clear();
                 let url = ch.url.clone();
-                let count = self.results_per_page;
+                let name = ch.name.clone();
                 let tx = self.data_tx.clone();
-                let browser = self.browser.clone();
                 tokio::spawn(async move {
-                    match ytdlp::fetch_channel_videos(&url, "/videos", count, 1, &browser).await {
-                        Ok(result) => {
-                            let _ = tx.send(DataResult::SearchResults(result.videos)).await;
-                        }
-                        Err(e) => {
-                            let _ = tx.send(DataResult::Error(e.to_string())).await;
+                    let mut videos = crate::data::rss::fetch_channel_rss(&url).await;
+                    for v in &mut videos {
+                        if v.channel.is_none() {
+                            v.channel = Some(name.clone());
                         }
                     }
+                    let _ = tx.send(DataResult::SearchResults(videos)).await;
                 });
             }
         }
@@ -1101,33 +1271,21 @@ impl App {
     }
 
     fn copy_url(&mut self) {
-        if self.videos.is_empty() {
-            return;
-        }
-        let video = &self.videos[self.selected_index];
-        let url = match video.youtube_url() {
-            Some(url) => url,
-            None => {
-                self.error_message = Some("No URL to copy".to_string());
-                return;
+        let url = self
+            .videos
+            .get(self.selected_index)
+            .and_then(|v| v.youtube_url());
+        self.copy_link(url);
+    }
+
+    /// Copies a video's link, and says whether that worked.
+    fn copy_link(&mut self, url: Option<String>) {
+        match url {
+            Some(url) if crate::clipboard::copy(&url) => {
+                self.notice = Some("Link copied".to_string());
             }
-        };
-
-        // Use pbcopy on macOS
-        let result = std::process::Command::new("pbcopy")
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut child| {
-                use std::io::Write;
-                if let Some(ref mut stdin) = child.stdin {
-                    stdin.write_all(url.as_bytes())?;
-                }
-                child.wait()
-            });
-
-        match result {
-            Ok(_) => self.error_message = Some("URL copied!".to_string()),
-            Err(_) => self.error_message = Some("Failed to copy URL".to_string()),
+            Some(_) => self.error_message = Some("Couldn't copy the link".to_string()),
+            None => self.error_message = Some("No link to copy".to_string()),
         }
     }
 
@@ -1181,33 +1339,8 @@ impl App {
     }
 
     fn copy_url_detail(&mut self) {
-        let url = self
-            .detail
-            .as_ref()
-            .and_then(|d| d.youtube_url());
-        let url = match url {
-            Some(u) => u,
-            None => {
-                self.error_message = Some("No URL to copy".to_string());
-                return;
-            }
-        };
-
-        let result = std::process::Command::new("pbcopy")
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut child| {
-                use std::io::Write;
-                if let Some(ref mut stdin) = child.stdin {
-                    stdin.write_all(url.as_bytes())?;
-                }
-                child.wait()
-            });
-
-        match result {
-            Ok(_) => self.error_message = Some("URL copied!".to_string()),
-            Err(_) => self.error_message = Some("Failed to copy URL".to_string()),
-        }
+        let url = self.detail.as_ref().and_then(|d| d.youtube_url());
+        self.copy_link(url);
     }
 
     async fn play_from_detail(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
@@ -1225,21 +1358,22 @@ impl App {
             .unwrap_or_default();
 
         if self.player_mode.is_gui() {
-            match player::play_detached(&url, self.player_mode).await {
+            match player::play_detached(&url, self.player_mode, &self.config).await {
                 Ok(()) => {
-                    self.error_message =
-                        Some(format!("Opened in {}", self.player_mode.label()));
+                    self.error_message = Some(format!("Opened in {}", self.player_mode.label()));
                 }
                 Err(e) => {
                     self.error_message = Some(format!("Playback error: {e}"));
                 }
             }
         } else {
-            if let Err(e) = player::play_terminal(&url, &title).await {
-                self.error_message = Some(format!("Playback error: {e}"));
-            }
-            self.thumbnails.clear_all();
-            terminal.clear()?;
+            let channel = self.detail.as_ref().and_then(|d| d.channel.clone());
+            let queue = vec![QueueItem {
+                url,
+                title,
+                channel,
+            }];
+            self.start_playback(queue, 0, terminal)?;
         }
 
         Ok(())
@@ -1298,10 +1432,10 @@ impl App {
                 continue;
             }
 
-            let thumb_url = match video.best_thumbnail_url() {
-                Some(url) => url,
-                None => continue,
-            };
+            let urls = video.thumbnail_urls();
+            if urls.is_empty() {
+                continue;
+            }
 
             self.thumbnails.mark_fetching(&video_id);
 
@@ -1309,41 +1443,40 @@ impl App {
             let cache_thumb_dir = self.cache.thumbnail_dir.clone();
 
             tokio::spawn(async move {
-                let path = cache_thumb_dir.join(format!("{video_id}.jpg"));
+                // ".hd": the larger thumbnails, kept apart from older small copies.
+                let path = cache_thumb_dir.join(format!("{video_id}.hd.jpg"));
                 // Check cache — reject files under 2KB (likely generic placeholder icons)
                 let cached_ok = path.exists()
                     && tokio::fs::metadata(&path)
                         .await
                         .map(|m| m.len() > 2048)
                         .unwrap_or(false);
-                let result = if cached_ok {
+                let mut downloaded = cached_ok;
+                if !cached_ok {
+                    for url in urls {
+                        let Ok(resp) = reqwest::get(&url).await else {
+                            continue;
+                        };
+                        if !resp.status().is_success() {
+                            continue;
+                        }
+                        let Ok(bytes) = resp.bytes().await else {
+                            continue;
+                        };
+                        if bytes.len() > 2048 && tokio::fs::write(&path, &bytes).await.is_ok() {
+                            downloaded = true;
+                            break;
+                        }
+                    }
+                }
+                let result = if downloaded {
                     ThumbnailEvent::Downloaded {
                         video_id: video_id.clone(),
                         path,
                     }
                 } else {
-                    let url = thumb_url;
-                    match reqwest::get(&url).await {
-                        Ok(resp) => match resp.bytes().await {
-                            Ok(bytes) => {
-                                if tokio::fs::write(&path, &bytes).await.is_ok() {
-                                    ThumbnailEvent::Downloaded {
-                                        video_id: video_id.clone(),
-                                        path,
-                                    }
-                                } else {
-                                    ThumbnailEvent::Failed {
-                                        video_id: video_id.clone(),
-                                    }
-                                }
-                            }
-                            Err(_) => ThumbnailEvent::Failed {
-                                video_id: video_id.clone(),
-                            },
-                        },
-                        Err(_) => ThumbnailEvent::Failed {
-                            video_id: video_id.clone(),
-                        },
+                    ThumbnailEvent::Failed {
+                        video_id: video_id.clone(),
                     }
                 };
                 let _ = thumb_tx.send(result).await;
@@ -1370,12 +1503,10 @@ impl App {
                         .youtube_url()
                         .unwrap_or_default()
                 });
-                match player::play_detached(&url, self.player_mode).await {
+                match player::play_detached(&url, self.player_mode, &self.config).await {
                     Ok(()) => {
-                        self.error_message = Some(format!(
-                            "Playing all in {}",
-                            self.player_mode.label()
-                        ));
+                        self.error_message =
+                            Some(format!("Playing all in {}", self.player_mode.label()));
                     }
                     Err(e) => {
                         self.error_message = Some(format!("Playback error: {e}"));
@@ -1388,7 +1519,7 @@ impl App {
                     .filter(|v| v.is_video())
                     .filter_map(|v| v.youtube_url())
                     .collect();
-                match player::play_detached_playlist(&urls, self.player_mode).await {
+                match player::play_detached_playlist(&urls, self.player_mode, &self.config).await {
                     Ok(()) => {
                         self.error_message = Some(format!(
                             "Playing {} tracks in {}",
@@ -1402,27 +1533,302 @@ impl App {
                 }
             }
         } else {
-            // For tplay, chain through current video list starting from selected
-            let urls: Vec<(String, String)> = self.videos[self.selected_index..]
-                .iter()
-                .filter(|v| v.is_video())
-                .filter_map(|v| {
-                    v.youtube_url()
-                        .map(|url| (url, v.display_title().to_string()))
-                })
-                .collect();
-
-            if urls.is_empty() {
-                return Ok(());
-            }
-
-            if let Err(e) = player::play_playlist_terminal(&urls).await {
-                self.error_message = Some(format!("Playback error: {e}"));
-            }
-            self.thumbnails.clear_all();
-            terminal.clear()?;
+            // Play the list in the TUI, starting from the selected video.
+            let (queue, index) = self.queue_from(self.selected_index, None);
+            self.start_playback(queue, index, terminal)?;
         }
 
+        Ok(())
+    }
+
+    /// Mouse: clicks on what the last frame drew there, and the wheel.
+    async fn handle_mouse(
+        &mut self,
+        mouse: crossterm::event::MouseEvent,
+        terminal: &mut DefaultTerminal,
+    ) -> Result<()> {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let (col, row) = (mouse.column, mouse.row);
+        let hit = self
+            .hits
+            .iter()
+            .rev()
+            .find(|h| h.area.contains(ratatui::layout::Position::new(col, row)))
+            .map(|h| h.hit);
+        let click = mouse.kind == MouseEventKind::Down(MouseButton::Left);
+
+        // A click anywhere closes a popup.
+        if click {
+            if self.show_quit_confirm {
+                self.show_quit_confirm = false;
+                return Ok(());
+            }
+            if self.show_help {
+                self.show_help = false;
+                return Ok(());
+            }
+            if self.player_help {
+                self.player_help = false;
+                self.help_closed = true;
+                return Ok(());
+            }
+        }
+
+        match self.screen {
+            Screen::Player => self.handle_player_mouse(mouse.kind, hit, col),
+            Screen::Detail => match mouse.kind {
+                MouseEventKind::ScrollDown => {
+                    self.handle_detail_input(KeyCode::Down, KeyModifiers::NONE, terminal)
+                        .await?
+                }
+                MouseEventKind::ScrollUp => {
+                    self.handle_detail_input(KeyCode::Up, KeyModifiers::NONE, terminal)
+                        .await?
+                }
+                _ => {}
+            },
+            Screen::Browse if !self.search_active => match (mouse.kind, hit) {
+                (MouseEventKind::ScrollDown, _) => {
+                    self.handle_normal_input(KeyCode::Down, KeyModifiers::NONE, terminal)
+                        .await?
+                }
+                (MouseEventKind::ScrollUp, _) => {
+                    self.handle_normal_input(KeyCode::Up, KeyModifiers::NONE, terminal)
+                        .await?
+                }
+                (_, Some(Hit::Tab(n))) if click => {
+                    let digit = char::from_digit(n as u32, 10).unwrap_or('1');
+                    self.handle_normal_input(KeyCode::Char(digit), KeyModifiers::NONE, terminal)
+                        .await?
+                }
+                (_, Some(Hit::ChannelTab(i))) if click => {
+                    let tab = [
+                        ChannelTab::Videos,
+                        ChannelTab::Playlists,
+                        ChannelTab::Shorts,
+                    ];
+                    if let Some(tab) = tab.get(i) {
+                        self.set_channel_tab(*tab);
+                    }
+                }
+                (_, Some(Hit::Row(i))) if click => {
+                    // Click selects; a second click on it plays (or opens).
+                    let double = self.is_double_click(Hit::Row(i));
+                    self.saved_focus_right = true;
+                    self.selected_index = i;
+                    if double {
+                        self.handle_normal_input(KeyCode::Enter, KeyModifiers::NONE, terminal)
+                            .await?;
+                    }
+                }
+                (_, Some(Hit::SavedEntry(i))) if click => {
+                    self.saved_focus_right = false;
+                    self.saved_channel_idx = i;
+                    self.load_saved_selection();
+                }
+                _ => {}
+            },
+            Screen::Browse => {}
+        }
+        Ok(())
+    }
+
+    /// Whether a click on `hit` follows another one on it closely enough to
+    /// count as a double click.
+    fn is_double_click(&mut self, hit: Hit) -> bool {
+        let now = std::time::Instant::now();
+        let double = matches!(self.last_click, Some((at, last)) if last == hit
+            && now.duration_since(at) < Duration::from_millis(400));
+        self.last_click = if double { None } else { Some((now, hit)) };
+        double
+    }
+
+    /// Mouse in the player: the progress bar seeks (on release, so
+    /// dragging doesn't seek a stream on every step), the video pauses (a
+    /// double click goes fullscreen), the wheel sets the volume.
+    fn handle_player_mouse(
+        &mut self,
+        kind: crossterm::event::MouseEventKind,
+        hit: Option<Hit>,
+        col: u16,
+    ) {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let bar = self
+            .hits
+            .iter()
+            .find(|h| h.hit == Hit::Progress)
+            .map(|h| h.area);
+        let fraction_at = |col: u16| {
+            bar.map(|b| {
+                (f64::from(col.saturating_sub(b.x)) / f64::from(b.width.max(1))).clamp(0.0, 1.0)
+            })
+        };
+        let double = if kind == MouseEventKind::Down(MouseButton::Left) && hit == Some(Hit::Video) {
+            self.is_double_click(Hit::Video)
+        } else {
+            false
+        };
+        let Some(np) = self.now_playing.as_mut() else {
+            return;
+        };
+        match (kind, hit) {
+            (MouseEventKind::ScrollUp, _) => np.change_volume(5.0),
+            (MouseEventKind::ScrollDown, _) => np.change_volume(-5.0),
+            (MouseEventKind::Down(MouseButton::Left), Some(Hit::Progress)) => {
+                self.drag_seek = fraction_at(col);
+            }
+            (MouseEventKind::Drag(MouseButton::Left), _) if self.drag_seek.is_some() => {
+                self.drag_seek = fraction_at(col);
+            }
+            (MouseEventKind::Up(MouseButton::Left), _) => {
+                if let Some(fraction) = self.drag_seek.take() {
+                    np.seek_to_fraction(fraction);
+                }
+            }
+            (MouseEventKind::Down(MouseButton::Left), Some(Hit::Video)) => {
+                if double {
+                    // The first click paused; undo that, and go fullscreen.
+                    np.toggle_pause();
+                    np.fullscreen = !np.fullscreen;
+                } else {
+                    np.toggle_pause();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The playable videos of the current list from `start` on, and the
+    /// position in that queue of the video at `selected` (or the first).
+    fn queue_from(&self, start: usize, selected: Option<usize>) -> (Vec<QueueItem>, usize) {
+        let mut queue = Vec::new();
+        let mut index = 0;
+        for (i, video) in self.videos.iter().enumerate().skip(start) {
+            let Some(url) = video.is_video().then(|| video.youtube_url()).flatten() else {
+                continue;
+            };
+            if Some(i) == selected {
+                index = queue.len();
+            }
+            queue.push(QueueItem {
+                url,
+                title: video.display_title().to_string(),
+                channel: video.channel.clone(),
+            });
+        }
+        (queue, index)
+    }
+
+    /// Plays `queue` from `index` in the TUI.
+    fn start_playback(
+        &mut self,
+        queue: Vec<QueueItem>,
+        index: usize,
+        terminal: &mut DefaultTerminal,
+    ) -> Result<()> {
+        if queue.is_empty() {
+            return Ok(());
+        }
+        let size = terminal.size()?;
+        let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
+        self.thumbnails.clear_all();
+        self.return_screen = self.screen;
+        self.screen = Screen::Player;
+        self.player_help = false;
+        self.now_playing = Some(NowPlaying::start(
+            queue,
+            index,
+            self.browser.clone(),
+            ui::player::video_rect(area, false),
+            crate::playback::DisplaySettings::load(),
+            self.thumbnails.supports_pixels(),
+        ));
+        self.repaint = true;
+        Ok(())
+    }
+
+    /// Stops the video and goes back to where playback started.
+    fn stop_playback(&mut self) {
+        if let Some(np) = self.now_playing.take() {
+            np.stop();
+        }
+        self.player_help = false;
+        self.screen = self.return_screen;
+        self.thumbnails.clear_all();
+        self.repaint = true;
+    }
+
+    /// Once per loop while playing: status, auto-advance, and the video's
+    /// rectangle (window resize, fullscreen).
+    fn update_player(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        let size = terminal.size()?;
+        let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
+        let Some(np) = self.now_playing.as_mut() else {
+            self.screen = self.return_screen;
+            return Ok(());
+        };
+        let index = np.index;
+        np.tick();
+        if np.index != index {
+            // The next video started: clear the last one's picture.
+            self.repaint = true;
+        }
+        let rect = ui::player::video_rect(area, np.fullscreen);
+        if rect != np.viewport() {
+            np.set_viewport(rect);
+            if self.player_help {
+                np.set_overlays(&[ui::player::help_rect(area)]);
+            }
+            self.repaint = true;
+        }
+        Ok(())
+    }
+
+    fn handle_player_input(&mut self, key: KeyEvent, terminal: &mut DefaultTerminal) -> Result<()> {
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.stop_playback();
+            self.running = false;
+            return Ok(());
+        }
+        if self.player_help {
+            // Any key closes the help.
+            self.player_help = false;
+            self.help_closed = true;
+            return Ok(());
+        }
+        let Some(np) = self.now_playing.as_mut() else {
+            return Ok(());
+        };
+        match key.code {
+            KeyCode::Char(' ') | KeyCode::Char('k') => np.toggle_pause(),
+            KeyCode::Left => np.seek_by(-5.0),
+            KeyCode::Right => np.seek_by(5.0),
+            KeyCode::Char('j') => np.seek_by(-10.0),
+            KeyCode::Char('l') => np.seek_by(10.0),
+            KeyCode::Up => np.change_volume(10.0),
+            KeyCode::Down => np.change_volume(-10.0),
+            KeyCode::Char('m') => np.toggle_mute(),
+            KeyCode::Char('n') => np.next(),
+            KeyCode::Char('p') => np.previous(),
+            KeyCode::Char('g') => np.toggle_gray(),
+            KeyCode::Char('v') => np.toggle_pixels(),
+            KeyCode::Char('f') => np.fullscreen = !np.fullscreen,
+            KeyCode::Char(digit @ '0'..='9') => np.set_mode(digit as u32 - '0' as u32),
+            // Shift+1 to Shift+9: jump to 10% .. 90%.
+            KeyCode::Char(c @ ('!' | '@' | '#' | '$' | '%' | '^' | '&' | '*' | '(')) => {
+                let tenths = "!@#$%^&*(".find(c).map_or(0, |i| i + 1);
+                np.seek_to_fraction(tenths as f64 / 10.0);
+            }
+            KeyCode::Char('?') => {
+                // Claim the popup's cells from the video first, then draw it.
+                let size = terminal.size()?;
+                let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
+                np.set_overlays(&[ui::player::help_rect(area)]);
+                self.player_help = true;
+            }
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => self.stop_playback(),
+            _ => {}
+        }
         Ok(())
     }
 
@@ -1440,28 +1846,39 @@ impl App {
             }
         };
 
-        let title = video.display_title().to_string();
-
         if self.player_mode.is_gui() {
             // GUI players: spawn detached, stay in TUI
-            match player::play_detached(&url, self.player_mode).await {
+            match player::play_detached(&url, self.player_mode, &self.config).await {
                 Ok(()) => {
-                    self.error_message =
-                        Some(format!("Opened in {}", self.player_mode.label()));
+                    self.error_message = Some(format!("Opened in {}", self.player_mode.label()));
                 }
                 Err(e) => {
                     self.error_message = Some(format!("Playback error: {e}"));
                 }
             }
         } else {
-            // Terminal player: suspend TUI
-            if let Err(e) = player::play_terminal(&url, &title).await {
-                self.error_message = Some(format!("Playback error: {e}"));
-            }
-            self.thumbnails.clear_all();
-            terminal.clear()?;
+            // Play in the TUI, with the rest of the list queued after it.
+            let (queue, index) = self.queue_from(0, Some(self.selected_index));
+            self.start_playback(queue, index, terminal)?;
         }
 
         Ok(())
     }
+}
+
+/// Clears the screen and makes the next draw repaint everything.
+///
+/// `Terminal::clear` asks the terminal for the cursor position first and
+/// waits for the reply on stdin, where the event reader can take it (the
+/// app then fails with "cursor position could not be read"). Clearing
+/// directly and blanking ratatui's previous frame avoids the round trip.
+pub fn clear_screen(terminal: &mut DefaultTerminal) -> Result<()> {
+    crossterm::execute!(
+        std::io::stdout(),
+        crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
+    )?;
+    // After a draw, the current buffer is already blank; this blanks the
+    // previous frame too, so the next draw sends every non-blank cell.
+    terminal.swap_buffers();
+    Ok(())
 }

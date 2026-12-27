@@ -54,8 +54,7 @@ impl Cache {
         let mut saved = self.load_saved_videos();
         // Don't duplicate
         let dominated_id = video.id.as_deref().unwrap_or("");
-        if !dominated_id.is_empty() && saved.iter().any(|v| v.id.as_deref() == Some(dominated_id))
-        {
+        if !dominated_id.is_empty() && saved.iter().any(|v| v.id.as_deref() == Some(dominated_id)) {
             return;
         }
         saved.push(video.clone());
