@@ -4,6 +4,7 @@ pub mod detail;
 pub mod help;
 pub mod mini;
 pub mod player;
+pub mod queue;
 pub mod theme;
 pub mod thumbnails;
 pub mod welcome;

@@ -697,6 +697,7 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
             let mut hints = vec![
                 ("enter", if playlist { "open" } else { "play" }),
                 ("s", app.save_hint()),
+                ("e", "queue"),
                 ("a", "play all"),
                 ("j k", "move"),
                 ("h l", "page"),

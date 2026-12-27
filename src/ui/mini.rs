@@ -12,7 +12,8 @@ use ratatui::{
 };
 
 use crate::app::{App, Hit, HitArea};
-use crate::playback::NowPlaying;
+use crate::lineup::Lineup;
+use crate::playback::{NowPlaying, QueueItem};
 use crate::ui::{self, player, theme};
 
 /// Rows for the slim bar, without a picture: a rule, the title, the progress.
@@ -100,15 +101,16 @@ pub fn parking_rect(bar: Rect) -> Rect {
 }
 
 /// The keys that work now, most useful first.
-fn keys(np: &NowPlaying) -> Vec<(&'static str, &'static str)> {
+fn keys(np: &NowPlaying, lineup: &Lineup) -> Vec<(&'static str, &'static str)> {
     let mut keys = vec![("b", "full size")];
     if !np.mini_picture {
         keys.push(("V", "show video"));
     }
     keys.push(("space", "pause"));
-    if np.has_next() {
+    if lineup.has_next() {
         keys.push(("n", "next"));
     }
+    keys.push(("Q", "queue"));
     if np.mini_picture {
         keys.push(("V", "hide video"));
     }
@@ -117,9 +119,9 @@ fn keys(np: &NowPlaying) -> Vec<(&'static str, &'static str)> {
 }
 
 /// Key hints on one line, as many as fit.
-fn hints(np: &NowPlaying, room: u16) -> Line<'static> {
+fn hints(np: &NowPlaying, lineup: &Lineup, room: u16) -> Line<'static> {
     let mut line = Line::default();
-    for (key, label) in keys(np) {
+    for (key, label) in keys(np, lineup) {
         let pair = theme::hint(key, label);
         let cost: usize = pair.iter().map(Span::width).sum();
         if line.width() + cost > room as usize {
@@ -142,12 +144,14 @@ fn state_line(np: &NowPlaying) -> Line<'static> {
     line
 }
 
-/// The channel, and the place in the queue.
-fn about_line(np: &NowPlaying) -> Line<'static> {
+/// The channel, and the place in the playlist.
+fn about_line(np: &NowPlaying, lineup: &Lineup) -> Line<'static> {
     let mut about = Vec::new();
     about.extend(np.current().channel.clone());
-    if np.queue.len() > 1 {
-        about.push(format!("{} / {}", np.index + 1, np.queue.len()));
+    if let Some((at, total)) = lineup.position() {
+        about.push(format!("{at} / {total}"));
+    } else if lineup.is_playing_queued() {
+        about.push("from the queue".to_string());
     }
     Line::styled(about.join("  ·  "), theme::muted())
 }
@@ -160,9 +164,9 @@ pub fn render(frame: &mut Frame, app: &mut App, areas: &Areas) {
         return;
     }
     let progress = match areas.shape {
-        Shape::Pane => render_pane(frame, np, areas),
-        Shape::Strip => render_strip(frame, np, areas),
-        Shape::Bar => render_bar(frame, np, areas.player),
+        Shape::Pane => render_pane(frame, np, &app.lineup, areas),
+        Shape::Strip => render_strip(frame, np, &app.lineup, areas),
+        Shape::Bar => render_bar(frame, np, &app.lineup, areas.player),
     };
     let bar = player::render_progress(frame, np, progress, app.drag_seek);
 
@@ -189,7 +193,7 @@ pub fn render(frame: &mut Frame, app: &mut App, areas: &Areas) {
 }
 
 /// Draws the pane on the right, but for the progress bar: returns its place.
-fn render_pane(frame: &mut Frame, np: &NowPlaying, areas: &Areas) -> Rect {
+fn render_pane(frame: &mut Frame, np: &NowPlaying, lineup: &Lineup, areas: &Areas) -> Rect {
     let pane = areas.player;
     frame.render_widget(
         Block::default()
@@ -212,37 +216,50 @@ fn render_pane(frame: &mut Frame, np: &NowPlaying, areas: &Areas) -> Rect {
     for (n, line) in (0..).zip(title) {
         frame.render_widget(Line::styled(line, theme::title()), row(n));
     }
-    frame.render_widget(about_line(np), row(title_rows));
+    frame.render_widget(about_line(np, lineup), row(title_rows));
     // These have a column of margin of their own.
     let wide = |r: Rect| Rect::new(r.x - 1, r.y, r.width + 1, r.height);
     frame.render_widget(state_line(np), wide(row(title_rows + 2)));
     let progress = wide(row(title_rows + 3));
 
     let hints_row = title_rows + 5;
-    frame.render_widget(hints(np, details.width), wide(row(hints_row)));
+    frame.render_widget(hints(np, lineup, details.width), wide(row(hints_row)));
 
     // What plays next, in the space that's left.
-    let list_top = hints_row + 2;
-    let room = details.height.saturating_sub(list_top + 1);
-    let next = np.queue.iter().skip(np.index + 1).take(room as usize);
-    if next.len() > 0 {
-        frame.render_widget(
-            Line::styled(
-                "UP NEXT",
-                Style::default().fg(theme::DIM).add_modifier(Modifier::BOLD),
-            ),
-            row(list_top),
-        );
+    let heading = |text| {
+        Line::styled(
+            text,
+            Style::default().fg(theme::DIM).add_modifier(Modifier::BOLD),
+        )
+    };
+    let entry = |item: &QueueItem| {
+        Line::styled(
+            ui::truncate(&item.title, details.width as usize),
+            theme::muted(),
+        )
+    };
+    let mut next = Vec::new();
+    if lineup.queue().len() > 0 {
+        next.push(heading("QUEUE"));
+        next.extend(lineup.queue().map(entry));
+        next.push(Line::default());
     }
-    for (n, item) in (1..).zip(next) {
-        frame.render_widget(
-            Line::styled(
-                ui::truncate(&item.title, details.width as usize),
-                theme::muted(),
-            ),
-            row(list_top + n),
-        );
+    let room = details.height as usize;
+    if !lineup.rest().is_empty() {
+        next.push(heading("UP NEXT"));
+        next.extend(lineup.rest().iter().take(room).map(entry));
     }
+    let list_top = details.y + hints_row + 2;
+    frame.render_widget(
+        Paragraph::new(next),
+        Rect::new(
+            details.x,
+            list_top,
+            details.width,
+            details.bottom().saturating_sub(list_top),
+        )
+        .intersection(details),
+    );
     progress
 }
 
@@ -257,7 +274,7 @@ fn render_rule(frame: &mut Frame, area: Rect) {
 }
 
 /// Draws the strip along the bottom, but for the progress bar.
-fn render_strip(frame: &mut Frame, np: &NowPlaying, areas: &Areas) -> Rect {
+fn render_strip(frame: &mut Frame, np: &NowPlaying, lineup: &Lineup, areas: &Areas) -> Rect {
     let strip = areas.player;
     render_rule(frame, strip);
     // Left of the picture.
@@ -266,16 +283,16 @@ fn render_strip(frame: &mut Frame, np: &NowPlaying, areas: &Areas) -> Rect {
     let row = |n: u16| Rect::new(strip.x, strip.y + 1 + n, width, 1);
 
     frame.render_widget(player::title_line(np), row(0));
-    let mut about = about_line(np);
+    let mut about = about_line(np, lineup);
     about.spans.insert(0, Span::raw("   "));
     frame.render_widget(about, row(1));
     frame.render_widget(state_line(np), row(2));
-    frame.render_widget(hints(np, width), row(5));
+    frame.render_widget(hints(np, lineup, width), row(5));
     row(3)
 }
 
 /// Draws the slim bar along the bottom, but for the progress bar.
-fn render_bar(frame: &mut Frame, np: &NowPlaying, bar: Rect) -> Rect {
+fn render_bar(frame: &mut Frame, np: &NowPlaying, lineup: &Lineup, bar: Rect) -> Rect {
     render_rule(frame, bar);
     let title = Rect::new(bar.x, bar.y + 1, bar.width, 1);
     // The title, and on the right the last change, the state when it isn't
@@ -286,7 +303,7 @@ fn render_bar(frame: &mut Frame, np: &NowPlaying, bar: Rect) -> Rect {
             Style::default().fg(theme::INFO),
         )),
         None if np.status.state != tplay::State::Playing => player::state_span(np).into(),
-        None => hints(np, bar.width / 2),
+        None => hints(np, lineup, bar.width / 2),
     };
     let right_width = (right.width() as u16).min(title.width);
     frame.render_widget(

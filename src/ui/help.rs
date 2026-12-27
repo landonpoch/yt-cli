@@ -27,6 +27,8 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Enter", "Play (the list plays on) / open"),
             ("a", "Play all from here"),
+            ("e  E", "Add to the queue: at the end / to play next"),
+            ("Q", "Show the queue (remove, clear)"),
             ("p", "Switch player (terminal / mpv / vlc)"),
             ("d", "Video details"),
             ("y", "Copy link"),

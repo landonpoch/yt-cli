@@ -10,6 +10,7 @@ use crate::data::cache::Cache;
 use crate::data::models::{ChannelInfo, VideoDetail, VideoEntry};
 use crate::data::ytdlp;
 use crate::event::DataResult;
+use crate::lineup::Lineup;
 use crate::playback::{NowPlaying, QueueItem};
 use crate::player;
 use crate::ui;
@@ -259,6 +260,11 @@ pub struct App {
     pub config: crate::config::Config,
     /// The video playing in the TUI, and its queue.
     pub now_playing: Option<NowPlaying>,
+    /// What plays after it: the queue, and the playlist.
+    pub lineup: Lineup,
+    /// The queue popup, and the video selected in it.
+    pub show_queue: bool,
+    pub queue_selected: usize,
     /// Clickable areas of the last frame drawn.
     pub hits: Vec<HitArea>,
     /// The last click (when, and on what), to tell double clicks.
@@ -322,6 +328,9 @@ impl App {
             browser,
             config,
             now_playing: None,
+            lineup: Lineup::default(),
+            show_queue: false,
+            queue_selected: 0,
             hits: Vec::new(),
             last_click: None,
             drag_seek: None,
@@ -374,6 +383,9 @@ impl App {
                     }
                     if self.show_help {
                         ui::help::render(frame, area, mini.is_some());
+                    }
+                    if self.show_queue {
+                        ui::queue::render(frame, self, area);
                     }
                     if self.show_quit_confirm {
                         ui::confirm::render(frame, area);
@@ -438,6 +450,13 @@ impl App {
             if key.kind != KeyEventKind::Press {
                 return Ok(());
             }
+            if self.show_queue && !self.show_quit_confirm {
+                if key.modifiers.contains(KeyModifiers::CONTROL) {
+                    self.show_queue = false;
+                } else {
+                    return self.handle_queue_input(key.code, terminal);
+                }
+            }
             if self.screen == Screen::Player && !self.show_quit_confirm {
                 return self.handle_player_input(key);
             }
@@ -458,11 +477,14 @@ impl App {
                 return Ok(());
             }
             let typing = self.screen == Screen::Browse && self.search_active;
-            if !typing
-                && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
-                && self.handle_mini_input(key.code)
-            {
-                return Ok(());
+            if !typing && key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
+                if key.code == KeyCode::Char('Q') {
+                    self.open_queue();
+                    return Ok(());
+                }
+                if self.handle_mini_input(key.code) {
+                    return Ok(());
+                }
             }
             match self.screen {
                 Screen::Browse => {
@@ -729,6 +751,8 @@ impl App {
                 self.search_active = true;
                 self.search_input.clear();
             }
+            KeyCode::Char('e') => self.enqueue_selected(false),
+            KeyCode::Char('E') => self.enqueue_selected(true),
             KeyCode::Char('j') | KeyCode::Down => {
                 if self.is_welcome_screen() {
                     let history_len = self.cache.load_search_history().len();
@@ -891,6 +915,8 @@ impl App {
                     }
                 }
             }
+            KeyCode::Char('e') => self.enqueue_detail(false),
+            KeyCode::Char('E') => self.enqueue_detail(true),
             KeyCode::Char('s') => {
                 self.toggle_save();
             }
@@ -1741,6 +1767,10 @@ impl App {
                 self.show_quit_confirm = false;
                 return Ok(());
             }
+            if self.show_queue {
+                self.show_queue = false;
+                return Ok(());
+            }
             if self.show_help {
                 self.show_help = false;
                 return Ok(());
@@ -1749,6 +1779,15 @@ impl App {
                 self.player_help = false;
                 return Ok(());
             }
+        }
+
+        if self.show_queue {
+            match mouse.kind {
+                MouseEventKind::ScrollDown => self.move_queue_selection(1),
+                MouseEventKind::ScrollUp => self.move_queue_selection(-1),
+                _ => {}
+            }
+            return Ok(());
         }
 
         // The mini player: a click on the video brings it back to full size.
@@ -1908,16 +1947,21 @@ impl App {
         (queue, index)
     }
 
-    /// Plays `queue` from `index` in the TUI.
+    /// Plays `playlist` from `index` in the TUI. What's queued plays after that
+    /// video, before the rest.
     fn start_playback(
         &mut self,
-        queue: Vec<QueueItem>,
+        playlist: Vec<QueueItem>,
         index: usize,
         terminal: &mut DefaultTerminal,
     ) -> Result<()> {
-        if queue.is_empty() {
-            return Ok(());
+        match self.lineup.start(playlist, index) {
+            Some(item) => self.play_full_size(item, terminal),
+            None => Ok(()),
         }
+    }
+
+    fn play_full_size(&mut self, item: QueueItem, terminal: &mut DefaultTerminal) -> Result<()> {
         let size = terminal.size()?;
         let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
         self.thumbnails.clear_all();
@@ -1930,8 +1974,7 @@ impl App {
             last.stop();
         }
         let mut np = NowPlaying::start(
-            queue,
-            index,
+            item,
             self.browser.clone(),
             ui::player::video_rect(area, false),
             crate::playback::DisplaySettings::load(),
@@ -1951,6 +1994,8 @@ impl App {
         if let Some(np) = self.now_playing.take() {
             np.stop();
         }
+        // The queue stays, for the next video.
+        self.lineup.clear_playlist();
         self.player_help = false;
         self.drag_seek = None;
         if self.screen == Screen::Player {
@@ -1958,6 +2003,129 @@ impl App {
         }
         self.thumbnails.clear_all();
         self.repaint = true;
+    }
+
+    /// The next video: from the queue, or else the playlist.
+    fn play_next(&mut self) {
+        if let Some(np) = self.now_playing.as_mut()
+            && let Some(item) = self.lineup.advance()
+        {
+            np.play(item);
+            // The queue popup keeps its video selected.
+            self.queue_selected = self.queue_selected.saturating_sub(1);
+        }
+    }
+
+    /// Back to the start of this video, or (near its start) the one before.
+    fn play_previous(&mut self) {
+        let Some(np) = self.now_playing.as_mut() else {
+            return;
+        };
+        if np.is_under_way() {
+            np.seek_to_fraction(0.0);
+            return;
+        }
+        match self.lineup.back() {
+            Some(item) => np.play(item),
+            None => np.seek_to_fraction(0.0),
+        }
+    }
+
+    /// Queues the selected video: to play next (`first`), or last.
+    fn enqueue_selected(&mut self, first: bool) {
+        let Some(video) = self.videos.get(self.selected_index) else {
+            return;
+        };
+        match video.is_video().then(|| video.youtube_url()).flatten() {
+            Some(url) => {
+                let item = QueueItem {
+                    url,
+                    title: video.display_title().to_string(),
+                    channel: video.channel.clone(),
+                };
+                self.enqueue(item, first);
+            }
+            None => {
+                self.error_message = Some("Only videos can be queued; open this first".to_string());
+            }
+        }
+    }
+
+    /// Queues the video whose details show.
+    fn enqueue_detail(&mut self, first: bool) {
+        let Some(detail) = self.detail.as_ref() else {
+            return;
+        };
+        if let Some(url) = detail.youtube_url() {
+            let item = QueueItem {
+                url,
+                title: detail.title.clone().unwrap_or_default(),
+                channel: detail.channel.clone(),
+            };
+            self.enqueue(item, first);
+        }
+    }
+
+    fn enqueue(&mut self, item: QueueItem, first: bool) {
+        let title = item.title.clone();
+        if first {
+            self.lineup.push_front(item);
+        } else {
+            self.lineup.push_back(item);
+        }
+        let place = if first {
+            "Plays next".to_string()
+        } else {
+            format!("Queued, number {}", self.lineup.queue().len())
+        };
+        // Without a video to follow, the queue has to be started.
+        let how = if self.now_playing.is_none() {
+            " (Q to open the queue)"
+        } else {
+            ""
+        };
+        self.notice = Some(format!("{place}{how}: {title}"));
+    }
+
+    fn open_queue(&mut self) {
+        self.show_queue = true;
+        self.queue_selected = 0;
+    }
+
+    fn move_queue_selection(&mut self, by: isize) {
+        let last = self.lineup.upcoming().saturating_sub(1);
+        self.queue_selected = self.queue_selected.saturating_add_signed(by).min(last);
+    }
+
+    fn handle_queue_input(&mut self, key: KeyCode, terminal: &mut DefaultTerminal) -> Result<()> {
+        match key {
+            KeyCode::Char('j') | KeyCode::Down => self.move_queue_selection(1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_queue_selection(-1),
+            KeyCode::Enter => {
+                if let Some(item) = self.lineup.take(self.queue_selected) {
+                    self.show_queue = false;
+                    match self.now_playing.as_mut() {
+                        Some(np) => np.play(item),
+                        None => self.play_full_size(item, terminal)?,
+                    }
+                }
+            }
+            KeyCode::Char('x' | 'd') | KeyCode::Delete => {
+                self.lineup.remove(self.queue_selected);
+            }
+            KeyCode::Char('c') => self.lineup.clear_queue(),
+            KeyCode::Char('C') => self.lineup.clear_playlist(),
+            KeyCode::Char(' ') => {
+                if let Some(np) = self.now_playing.as_ref() {
+                    np.toggle_pause();
+                }
+            }
+            KeyCode::Esc | KeyCode::Char('q' | 'Q') => self.show_queue = false,
+            _ => {}
+        }
+        // Removing can leave the selection past the end.
+        self.move_queue_selection(0);
+        Ok(())
     }
 
     /// Back to browsing, with the video playing on in the mini player.
@@ -1995,6 +2163,9 @@ impl App {
         if self.show_help {
             overlays.push(ui::help::popup_area(area, mini.is_some()));
         }
+        if self.show_queue {
+            overlays.push(ui::queue::popup_area(area));
+        }
         if self.show_quit_confirm {
             overlays.push(ui::confirm::popup_area(area));
         }
@@ -2012,8 +2183,8 @@ impl App {
         match key {
             KeyCode::Char('b') => self.maximize_player(),
             KeyCode::Char(' ') => np.toggle_pause(),
-            KeyCode::Char('n') => np.next(),
-            KeyCode::Char('N') => np.previous(),
+            KeyCode::Char('n') => self.play_next(),
+            KeyCode::Char('N') => self.play_previous(),
             KeyCode::Char(',') => np.seek_by(-10.0),
             KeyCode::Char('.') => np.seek_by(10.0),
             KeyCode::Char('-') => np.change_volume(-10.0),
@@ -2031,8 +2202,8 @@ impl App {
         true
     }
 
-    /// Once per loop. Keeps the playing video going: the next one when it ends, and its
-    /// place on the screen.
+    /// Once per loop. Keeps the playing video going: the next one when it ends,
+    /// and its place on the screen.
     fn update_player(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         let size = terminal.size()?;
         let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
@@ -2043,16 +2214,16 @@ impl App {
             }
             return Ok(());
         };
-        let index = np.index;
         np.tick();
-        if full && np.index != index {
-            // The next video started: clear the last one's picture.
-            self.repaint = true;
-        }
-        if !full && np.status.state == tplay::State::Ended {
-            // The last one ended (`tick` moves on otherwise).
-            self.stop_playback();
-            return Ok(());
+        if np.status.state == tplay::State::Ended {
+            if self.lineup.has_next() {
+                self.play_next();
+                // Clear the last one's picture.
+                self.repaint |= full;
+            } else if !full {
+                self.stop_playback();
+                return Ok(());
+            }
         }
 
         let (rect, shown) = match self.mini_areas(area) {
@@ -2107,8 +2278,9 @@ impl App {
             KeyCode::Up => np.change_volume(10.0),
             KeyCode::Down => np.change_volume(-10.0),
             KeyCode::Char('m') => np.toggle_mute(),
-            KeyCode::Char('n') => np.next(),
-            KeyCode::Char('p') => np.previous(),
+            KeyCode::Char('n') => self.play_next(),
+            KeyCode::Char('p') => self.play_previous(),
+            KeyCode::Char('Q') => self.open_queue(),
             KeyCode::Char('g') => np.toggle_gray(),
             KeyCode::Char('v') => np.toggle_pixels(),
             KeyCode::Char('f') => np.fullscreen = !np.fullscreen,

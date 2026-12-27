@@ -14,6 +14,7 @@ use ratatui::{
 use tplay::State;
 
 use crate::app::{App, Hit, HitArea};
+use crate::lineup::Lineup;
 use crate::playback::{self, NowPlaying};
 
 use crate::ui::theme::{ACCENT, DIM, FAINT, INFO, SURFACE as POPUP_BG, TEXT, WARN};
@@ -76,6 +77,7 @@ const HELP: &[(&str, &str)] = &[
     ("↑ / ↓", "Volume"),
     ("m", "Mute"),
     ("n / p", "Next / previous video"),
+    ("Q", "Queue: what plays next"),
     ("3 / 4 / 5", "Blocks / half blocks / sextants"),
     ("v", "Real pixels on / off (kitty, Ghostty)"),
     ("g", "Grayscale"),
@@ -108,13 +110,13 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
         hit: Hit::Video,
     }];
     if !np.fullscreen {
-        render_header(frame, np, a.header);
+        render_header(frame, np, &app.lineup, a.header);
         let bar = render_progress(frame, np, a.progress, app.drag_seek);
         hits.push(HitArea {
             area: bar,
             hit: Hit::Progress,
         });
-        render_controls(frame, np, a.controls);
+        render_controls(frame, np, &app.lineup, a.controls);
     }
     if app.player_help {
         render_help(frame, area);
@@ -146,14 +148,18 @@ pub fn title_line(np: &NowPlaying) -> Line<'static> {
     Line::from(spans)
 }
 
-fn render_header(frame: &mut Frame, np: &NowPlaying, area: Rect) {
-    let position = format!(" {} / {} ", np.index + 1, np.queue.len());
+fn render_header(frame: &mut Frame, np: &NowPlaying, lineup: &Lineup, area: Rect) {
+    let position = match lineup.position() {
+        Some((at, total)) => format!(" {at} / {total} "),
+        None if lineup.is_playing_queued() => " from the queue ".to_string(),
+        None => String::new(),
+    };
     let width = area.width.saturating_sub(position.chars().count() as u16);
     frame.render_widget(
         Paragraph::new(title_line(np)),
         Rect::new(area.x, area.y, width, 1),
     );
-    if np.queue.len() > 1 {
+    if !position.is_empty() {
         frame.render_widget(
             Paragraph::new(Span::styled(position, Style::default().fg(DIM)))
                 .alignment(Alignment::Right),
@@ -233,7 +239,7 @@ pub fn state_span(np: &NowPlaying) -> Span<'static> {
     )
 }
 
-fn render_controls(frame: &mut Frame, np: &NowPlaying, area: Rect) {
+fn render_controls(frame: &mut Frame, np: &NowPlaying, lineup: &Lineup, area: Rect) {
     let volume = if np.muted {
         "muted".to_string()
     } else {
@@ -256,7 +262,7 @@ fn render_controls(frame: &mut Frame, np: &NowPlaying, area: Rect) {
             ("?", "keys"),
             ("q", "back"),
         ];
-        if np.queue.len() > 1 {
+        if lineup.has_next() || lineup.position().is_some() {
             hints.insert(2, ("n p", "next/prev"));
         }
         hints.extend([("↑↓", "volume"), ("f", "fullscreen")]);
