@@ -39,7 +39,22 @@ impl Cache {
         self.data_dir.join("saved.json")
     }
 
+    /// Saved playlists only, without the videos.
+    pub fn load_saved_playlists(&self) -> Vec<VideoEntry> {
+        let mut saved = self.load_saved();
+        saved.retain(VideoEntry::is_playlist);
+        saved
+    }
+
+    /// Saved videos only, without the playlists.
     pub fn load_saved_videos(&self) -> Vec<VideoEntry> {
+        let mut saved = self.load_saved();
+        saved.retain(|v| !v.is_playlist());
+        saved
+    }
+
+    /// Everything saved with `s`: videos and playlists.
+    fn load_saved(&self) -> Vec<VideoEntry> {
         let path = self.saved_path();
         if !path.exists() {
             return Vec::new();
@@ -51,7 +66,7 @@ impl Cache {
     }
 
     pub fn save_video(&self, video: &VideoEntry) {
-        let mut saved = self.load_saved_videos();
+        let mut saved = self.load_saved();
         // Don't duplicate
         let dominated_id = video.id.as_deref().unwrap_or("");
         if !dominated_id.is_empty() && saved.iter().any(|v| v.id.as_deref() == Some(dominated_id)) {
@@ -64,7 +79,7 @@ impl Cache {
     }
 
     pub fn unsave_video(&self, video_id: &str) {
-        let mut saved = self.load_saved_videos();
+        let mut saved = self.load_saved();
         saved.retain(|v| v.id.as_deref() != Some(video_id));
         if let Ok(json) = serde_json::to_string_pretty(&saved) {
             let _ = std::fs::write(self.saved_path(), json);
@@ -72,7 +87,7 @@ impl Cache {
     }
 
     pub fn is_saved(&self, video_id: &str) -> bool {
-        self.load_saved_videos()
+        self.load_saved()
             .iter()
             .any(|v| v.id.as_deref() == Some(video_id))
     }

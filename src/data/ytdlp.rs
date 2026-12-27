@@ -58,6 +58,8 @@ fn parse_search_filters(query: &str) -> (String, Option<&'static str>) {
         (":hd", "EgIgAQ%3D%3D"),
         (":4k", "EgJwAQ%3D%3D"),
         (":live", "EgJAAQ%3D%3D"),
+        (":playlist", "EgIQAw%3D%3D"),
+        (":playlists", "EgIQAw%3D%3D"),
         (":short", "EgIYAQ%3D%3D"), // under 4 min
         (":long", "EgIYAg%3D%3D"),  // over 20 min
         (":newest", "CAISAhAB"),    // sort by upload date

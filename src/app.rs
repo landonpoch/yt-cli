@@ -205,6 +205,22 @@ impl BrowseContext {
     }
 }
 
+/// Sends the results of one load.
+struct LoadSender {
+    id: u64,
+    tx: mpsc::Sender<(u64, DataResult)>,
+}
+
+impl LoadSender {
+    async fn send(&self, result: DataResult) {
+        let _ = self.tx.send((self.id, result)).await;
+    }
+}
+
+/// The lists above the followed channels in the Saved tab: "Saved videos" and
+/// "Saved playlists".
+pub const SAVED_LISTS: usize = 2;
+
 pub struct App {
     pub videos: Vec<VideoEntry>,
     pub selected_index: usize,
@@ -230,6 +246,8 @@ pub struct App {
     pub detail: Option<VideoDetail>,
     pub detail_scroll: u16,
     pub welcome_selected: usize,
+    /// Selected in the Saved tab's sidebar: 0 for saved videos, 1 for saved
+    /// playlists, then the followed channels.
     pub saved_channel_idx: usize,
     pub saved_focus_right: bool,
     pub thumbnails: ThumbnailManager,
@@ -257,8 +275,10 @@ pub struct App {
     /// next draw has painted over it.
     help_closed: bool,
     running: bool,
-    data_tx: mpsc::Sender<DataResult>,
-    data_rx: mpsc::Receiver<DataResult>,
+    data_tx: mpsc::Sender<(u64, DataResult)>,
+    data_rx: mpsc::Receiver<(u64, DataResult)>,
+    /// The load whose results are wanted; those of older ones are dropped.
+    load_id: u64,
     pub thumb_tx: mpsc::Sender<ThumbnailEvent>,
     thumb_rx: mpsc::Receiver<ThumbnailEvent>,
     pub cache: Cache,
@@ -315,6 +335,7 @@ impl App {
             running: true,
             data_tx,
             data_rx,
+            load_id: 0,
             thumb_tx,
             thumb_rx,
             cache,
@@ -322,6 +343,9 @@ impl App {
     }
 
     pub async fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        // Waiting for a key. Kept until it's done: dropping it when something
+        // else comes in first would lose the key it reads.
+        let mut input = None;
         while self.running {
             if self.screen == Screen::Player {
                 self.update_player(terminal)?;
@@ -368,19 +392,25 @@ impl App {
             self.repaint = false;
             self.help_closed = false;
 
-            tokio::select! {
-                event = tokio::task::spawn_blocking(|| {
+            let waiting = input.get_or_insert_with(|| {
+                tokio::task::spawn_blocking(|| {
                     event::poll(Duration::from_millis(50))
                         .ok()
                         .filter(|&ready| ready)
                         .and_then(|_| event::read().ok())
-                }) => {
+                })
+            });
+            tokio::select! {
+                event = waiting => {
+                    input = None;
                     if let Ok(Some(ev)) = event {
                         self.handle_event(ev, terminal).await?;
                     }
                 }
-                Some(result) = self.data_rx.recv() => {
-                    self.handle_data_result(result);
+                Some((id, result)) = self.data_rx.recv() => {
+                    if id == self.load_id {
+                        self.handle_data_result(result);
+                    }
                 }
                 Some(thumb_event) = self.thumb_rx.recv() => {
                     self.handle_thumbnail_event(thumb_event);
@@ -449,6 +479,7 @@ impl App {
     fn go_back(&mut self) {
         // Navigate back through: detail → channel stack → quit
         if self.screen == Screen::Detail {
+            self.cancel_load();
             self.screen = Screen::Browse;
             self.detail = None;
             self.detail_scroll = 0;
@@ -575,7 +606,7 @@ impl App {
             if !self.saved_focus_right {
                 // Left sidebar focused
                 let channels = self.cache.load_saved_channels();
-                let total = channels.len() + 1; // +1 for "Saved Videos"
+                let total = channels.len() + SAVED_LISTS;
                 match key {
                     KeyCode::Char('j') | KeyCode::Down => {
                         self.saved_channel_idx =
@@ -593,12 +624,11 @@ impl App {
                     }
                     KeyCode::Enter => {
                         // Navigate into channel fully (with Videos/Playlists/Shorts tabs)
-                        let channels = self.cache.load_saved_channels();
-                        if self.saved_channel_idx == 0 {
-                            // "Saved Videos" — just focus the right pane
+                        if self.saved_channel_idx < SAVED_LISTS {
+                            // A saved list — just focus the right pane
                             self.saved_focus_right = true;
                             self.selected_index = 0;
-                        } else if let Some(ch) = channels.get(self.saved_channel_idx - 1) {
+                        } else if let Some(ch) = self.selected_saved_channel() {
                             let name = ch.name.clone();
                             let url = ch.url.clone();
                             // Push saved tab state so Esc returns here
@@ -621,21 +651,14 @@ impl App {
                         }
                     }
                     KeyCode::Char('x') | KeyCode::Char('d') => {
-                        // Remove channel or saved video
-                        if self.saved_channel_idx == 0 {
-                            // Can't delete "Saved Videos" section
-                        } else {
-                            let channels = self.cache.load_saved_channels();
-                            if let Some(ch) = channels.get(self.saved_channel_idx - 1) {
-                                self.cache.unsave_channel(&ch.url);
-                                let new_channels = self.cache.load_saved_channels();
-                                let total = new_channels.len() + 1;
-                                if self.saved_channel_idx >= total {
-                                    self.saved_channel_idx = total.saturating_sub(1);
-                                }
-                                self.load_saved_selection();
-                                self.error_message = Some("Channel removed".to_string());
-                            }
+                        // Unfollow the channel; the saved lists stay.
+                        if let Some(ch) = self.selected_saved_channel() {
+                            self.cache.unsave_channel(&ch.url);
+                            self.forget_loaded_feed();
+                            let total = self.cache.load_saved_channels().len() + SAVED_LISTS;
+                            self.saved_channel_idx = self.saved_channel_idx.min(total - 1);
+                            self.load_saved_selection();
+                            self.notice = Some(format!("Unfollowed {}", ch.name));
                         }
                     }
                     KeyCode::Tab => self.next_tab(),
@@ -660,7 +683,7 @@ impl App {
                     }
                     KeyCode::Char('h') | KeyCode::Left => {
                         // Page back, or return to sidebar if on page 1
-                        if self.saved_channel_idx > 0 && self.current_page > 1 {
+                        if self.saved_channel_idx >= SAVED_LISTS && self.current_page > 1 {
                             self.page_saved_channel(-1);
                         } else {
                             self.saved_focus_right = false;
@@ -668,7 +691,7 @@ impl App {
                         return Ok(());
                     }
                     KeyCode::Char('l') | KeyCode::Right => {
-                        if self.saved_channel_idx > 0 {
+                        if self.saved_channel_idx >= SAVED_LISTS {
                             self.page_saved_channel(1);
                         }
                         return Ok(());
@@ -859,6 +882,9 @@ impl App {
             KeyCode::Char('s') => {
                 self.toggle_save();
             }
+            KeyCode::Char('S') => {
+                self.toggle_save_channel();
+            }
             KeyCode::Char('y') => {
                 self.copy_url_detail();
             }
@@ -877,6 +903,8 @@ impl App {
         if tab == self.active_tab && self.context_stack.is_empty() {
             return;
         }
+
+        self.cancel_load();
 
         // Save current tab state
         let old_key = self.active_tab as u8;
@@ -935,11 +963,7 @@ impl App {
                         .iter()
                         .map(|c| (c.name.clone(), c.url.clone()))
                         .collect();
-                    let tx = self.data_tx.clone();
-                    tokio::spawn(async move {
-                        let feed = crate::data::rss::fetch_recent_feed(&channel_pairs).await;
-                        let _ = tx.send(DataResult::SearchResults(feed)).await;
-                    });
+                    self.fetch_recent(channel_pairs);
                 }
             }
             Tab::Saved => {
@@ -992,7 +1016,7 @@ impl App {
         };
         let count = self.results_per_page;
         let page = self.current_page;
-        let tx = self.data_tx.clone();
+        let tx = self.start_load();
         let browser = self.browser.clone();
 
         tokio::spawn(async move {
@@ -1043,7 +1067,7 @@ impl App {
                     }
                 }
             };
-            let _ = tx.send(result).await;
+            tx.send(result).await;
         });
     }
 
@@ -1172,7 +1196,7 @@ impl App {
             self.videos = videos;
             self.selected_index = selected;
             self.current_page = page;
-            self.loading = false;
+            self.cancel_load();
             self.thumbnails.clear_all();
         }
     }
@@ -1181,23 +1205,34 @@ impl App {
         if self.videos.is_empty() {
             return;
         }
-        let video = &self.videos[self.selected_index];
+        let video = self.videos[self.selected_index].clone();
+        self.toggle_saved(&video);
+    }
+
+    /// Save or unsave a video or a playlist.
+    fn toggle_saved(&mut self, video: &VideoEntry) {
         let video_id = video.id.as_deref().unwrap_or("");
         if video_id.is_empty() {
             return;
         }
+        let kind = if video.is_playlist() {
+            "playlist"
+        } else {
+            "video"
+        };
         if self.cache.is_saved(video_id) {
             self.cache.unsave_video(video_id);
-            self.error_message = Some("Removed from saved".to_string());
+            self.notice = Some(format!("Removed {kind} from saved"));
         } else {
             self.cache.save_video(video);
-            self.error_message = Some("Saved!".to_string());
+            self.notice = Some(format!("Saved {kind}"));
         }
+        // Load the Saved tab afresh next time.
+        self.saved_tab_state.remove(&(Tab::Saved as u8));
     }
 
     fn page_saved_channel(&mut self, delta: i32) {
-        let channels = self.cache.load_saved_channels();
-        if let Some(ch) = channels.get(self.saved_channel_idx - 1) {
+        if let Some(ch) = self.selected_saved_channel() {
             let new_page = (self.current_page as i32 + delta).max(1) as usize;
             if new_page == self.current_page {
                 return;
@@ -1210,15 +1245,15 @@ impl App {
             let url = ch.url.clone();
             let count = self.results_per_page;
             let page = self.current_page;
-            let tx = self.data_tx.clone();
+            let tx = self.start_load();
             let browser = self.browser.clone();
             tokio::spawn(async move {
                 match ytdlp::fetch_channel_videos(&url, "/videos", count, page, &browser).await {
                     Ok(result) => {
-                        let _ = tx.send(DataResult::SearchResults(result.videos)).await;
+                        tx.send(DataResult::SearchResults(result.videos)).await;
                     }
                     Err(e) => {
-                        let _ = tx.send(DataResult::Error(e.to_string())).await;
+                        tx.send(DataResult::Error(e.to_string())).await;
                     }
                 }
             });
@@ -1226,53 +1261,168 @@ impl App {
     }
 
     fn load_saved_selection(&mut self) {
-        let channels = self.cache.load_saved_channels();
+        self.cancel_load();
         self.thumbnails.clear_all();
         self.selected_index = 0;
 
-        if self.saved_channel_idx == 0 {
-            // "Saved Videos" — show bookmarked videos
-            self.videos = self.cache.load_saved_videos();
-        } else {
-            // A channel selected — fetch recent videos via RSS (fast, no auth)
-            let ch_idx = self.saved_channel_idx - 1;
-            if let Some(ch) = channels.get(ch_idx) {
-                self.loading = true;
-                self.videos.clear();
-                let url = ch.url.clone();
-                let name = ch.name.clone();
-                let tx = self.data_tx.clone();
-                tokio::spawn(async move {
-                    let mut videos = crate::data::rss::fetch_channel_rss(&url).await;
-                    for v in &mut videos {
-                        if v.channel.is_none() {
-                            v.channel = Some(name.clone());
-                        }
-                    }
-                    let _ = tx.send(DataResult::SearchResults(videos)).await;
-                });
+        match self.saved_channel_idx {
+            0 => self.videos = self.cache.load_saved_videos(),
+            1 => self.videos = self.cache.load_saved_playlists(),
+            _ => {
+                // A channel selected — fetch recent videos
+                if let Some(ch) = self.selected_saved_channel() {
+                    self.loading = true;
+                    self.videos.clear();
+                    self.fetch_recent(vec![(ch.name, ch.url)]);
+                }
             }
         }
     }
 
+    /// The followed channel selected in the Saved tab's sidebar, if one is.
+    fn selected_saved_channel(&self) -> Option<crate::data::cache::SavedChannel> {
+        let idx = self.saved_channel_idx.checked_sub(SAVED_LISTS)?;
+        self.cache.load_saved_channels().into_iter().nth(idx)
+    }
+
+    /// The playlist being browsed, if one is.
+    fn open_playlist(&self) -> Option<VideoEntry> {
+        let Some(BrowseContext::Channel { name, url, .. }) = &self.context else {
+            return None;
+        };
+        let id = url.split_once("playlist?list=")?.1.split('&').next()?;
+        // The row it was opened from knows more, such as its thumbnail.
+        let row = self
+            .context_stack
+            .last()
+            .and_then(|(_, videos, selected, _)| videos.get(*selected))
+            .filter(|v| v.id.as_deref() == Some(id));
+        Some(row.cloned().unwrap_or_else(|| VideoEntry {
+            id: Some(id.to_string()),
+            title: Some(name.clone()),
+            channel: None,
+            channel_url: None,
+            duration: None,
+            view_count: None,
+            url: Some(url.clone()),
+            webpage_url: None,
+            thumbnails: None,
+            live_status: None,
+            upload_date: None,
+            timestamp: None,
+        }))
+    }
+
+    /// The channel that `S` follows: the one being browsed, or else the one
+    /// that made the selected video.
+    fn current_channel(&self) -> Option<(&str, &str)> {
+        if self.screen == Screen::Detail {
+            let detail = self.detail.as_ref()?;
+            return Some((detail.channel.as_deref()?, detail.channel_url.as_deref()?));
+        }
+        if let Some(BrowseContext::Channel { name, url, .. }) = &self.context
+            // Playlists are browsed as channels too, but are saved instead.
+            && !url.contains("playlist?list=")
+        {
+            return Some((name, url));
+        }
+        let video = self.videos.get(self.selected_index)?;
+        Some((video.channel.as_deref()?, video.channel_url.as_deref()?))
+    }
+
+    /// What `s` does to the selected video or playlist, for the key hints.
+    pub fn save_hint(&self) -> &'static str {
+        let id = self
+            .videos
+            .get(self.selected_index)
+            .and_then(|v| v.id.as_deref());
+        if id.is_some_and(|id| self.cache.is_saved(id)) {
+            "unsave"
+        } else {
+            "save"
+        }
+    }
+
+    /// What `S` does now, for the key hints; None when it does nothing.
+    pub fn follow_hint(&self) -> Option<&'static str> {
+        if self.screen == Screen::Browse
+            && let Some(playlist) = self.open_playlist()
+        {
+            let saved = playlist.id.is_some_and(|id| self.cache.is_saved(&id));
+            return Some(if saved {
+                "unsave playlist"
+            } else {
+                "save playlist"
+            });
+        }
+        let (_, url) = self.current_channel()?;
+        Some(if self.cache.is_channel_saved(url) {
+            "unfollow"
+        } else {
+            "follow"
+        })
+    }
+
+    /// Start a load: its results replace those of any load still running.
+    fn start_load(&mut self) -> LoadSender {
+        self.load_id += 1;
+        LoadSender {
+            id: self.load_id,
+            tx: self.data_tx.clone(),
+        }
+    }
+
+    /// What's shown changed: ignore any load still running.
+    fn cancel_load(&mut self) {
+        self.load_id += 1;
+        self.loading = false;
+    }
+
+    /// Load the recent videos of these channels, given as (name, URL).
+    fn fetch_recent(&mut self, channels: Vec<(String, String)>) {
+        let tx = self.start_load();
+        let browser = self.browser.clone();
+        tokio::spawn(async move {
+            let feed = crate::data::rss::fetch_recent_feed(channels, &browser).await;
+            tx.send(DataResult::SearchResults(feed.videos)).await;
+            if !feed.failed.is_empty() {
+                let message = format!("Couldn't load {}", feed.failed.join(", "));
+                tx.send(DataResult::Error(message)).await;
+            }
+        });
+    }
+
+    /// Load the Feed tab afresh next time: the followed channels changed.
+    fn forget_loaded_feed(&mut self) {
+        self.saved_tab_state.remove(&(Tab::Feed as u8));
+    }
+
+    /// `S`: save the playlist being browsed, or else follow the channel.
     fn toggle_save_channel(&mut self) {
         use crate::data::cache::SavedChannel;
-        let (name, url) = match &self.context {
-            Some(BrowseContext::Channel { name, url, .. }) => (name.clone(), url.clone()),
-            _ => {
-                self.error_message = Some("Not in a channel view".to_string());
-                return;
-            }
+        if self.screen == Screen::Browse
+            && let Some(playlist) = self.open_playlist()
+        {
+            self.toggle_saved(&playlist);
+            return;
+        }
+        let Some((name, url)) = self
+            .current_channel()
+            .map(|(name, url)| (name.to_string(), url.to_string()))
+        else {
+            self.error_message = Some("No channel to follow here".to_string());
+            return;
         };
+        self.forget_loaded_feed();
         if self.cache.is_channel_saved(&url) {
             self.cache.unsave_channel(&url);
-            self.error_message = Some(format!("Unfollowed {name}"));
+            self.notice = Some(format!("Unfollowed {name}"));
         } else {
             self.cache.save_channel(&SavedChannel {
                 name: name.clone(),
                 url: url.clone(),
             });
-            self.error_message = Some(format!("Following {name}!"));
+            self.notice = Some(format!("Following {name}"));
         }
     }
 
@@ -1296,7 +1446,9 @@ impl App {
     }
 
     fn next_page(&mut self) {
-        if self.context.is_none() || self.loading {
+        // The feed is one long list, already loaded.
+        let in_feed = matches!(self.context, Some(BrowseContext::Feed { tab: Tab::Feed }));
+        if self.context.is_none() || self.loading || in_feed {
             return;
         }
         self.current_page += 1;
@@ -1332,7 +1484,7 @@ impl App {
             }
         }
 
-        let tx = self.data_tx.clone();
+        let tx = self.start_load();
         let browser = self.browser.clone();
 
         tokio::spawn(async move {
@@ -1340,7 +1492,7 @@ impl App {
                 Ok(detail) => DataResult::VideoDetail(detail),
                 Err(e) => DataResult::Error(e.to_string()),
             };
-            let _ = tx.send(result).await;
+            tx.send(result).await;
         });
     }
 

@@ -210,16 +210,17 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
         frame.render_widget(Paragraph::new(Line::from(message)), area);
         return;
     }
-    let hints: Vec<Span> = [
+    let mut hints = vec![
         theme::hint("enter", "play"),
         theme::hint("j k", "scroll"),
         theme::hint("c", "channel"),
-        theme::hint("s", "save"),
+        theme::hint("s", app.save_hint()),
         theme::hint("y", "copy link"),
         theme::hint("esc", "back"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    ];
+    if let Some(label) = app.follow_hint() {
+        hints.insert(3, theme::hint("S", label));
+    }
+    let hints: Vec<Span> = hints.into_iter().flatten().collect();
     frame.render_widget(Paragraph::new(Line::from(hints)), area);
 }

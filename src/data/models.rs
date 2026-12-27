@@ -170,7 +170,14 @@ fn parse_date_to_epoch(raw: &str) -> Option<i64> {
     }
     days += d - 1;
 
-    Some(days * 86400)
+    // The time of day, when there is one: "T18:37:57" (RSS times are UTC).
+    let mut secs = days * 86400;
+    if let Some(time) = raw.get(10..19).and_then(|t| t.strip_prefix('T')) {
+        for (part, unit) in time.split(':').zip([3600, 60, 1]) {
+            secs += part.parse::<i64>().ok()? * unit;
+        }
+    }
+    Some(secs)
 }
 
 impl VideoEntry {
@@ -200,15 +207,15 @@ impl VideoEntry {
         self.title.as_deref().unwrap_or("Unknown Title")
     }
 
+    /// When it was published, in seconds since the epoch: from the timestamp,
+    /// or else the upload date.
+    pub fn published_at(&self) -> Option<i64> {
+        self.timestamp
+            .or_else(|| parse_date_to_epoch(self.upload_date.as_deref()?))
+    }
+
     pub fn display_date(&self) -> Option<String> {
-        // Get seconds since epoch — either from timestamp field or parsed from upload_date
-        let epoch_secs = if let Some(ts) = self.timestamp {
-            ts
-        } else if let Some(ref raw) = self.upload_date {
-            parse_date_to_epoch(raw)?
-        } else {
-            return None;
-        };
+        let epoch_secs = self.published_at()?;
 
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -249,7 +256,10 @@ impl VideoEntry {
     }
 
     pub fn display_channel(&self) -> &str {
-        if self.is_playlist() && self.channel.is_none() {
+        // yt-dlp gives a playlist on a channel's page the text of its link.
+        if self.is_playlist()
+            && matches!(self.channel.as_deref(), None | Some("View full playlist"))
+        {
             return "Playlist";
         }
         if self.is_channel() && self.channel.is_none() {
