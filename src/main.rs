@@ -2,6 +2,7 @@ mod app;
 mod clipboard;
 mod config;
 mod data;
+mod download;
 mod event;
 mod lineup;
 mod playback;
