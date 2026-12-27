@@ -150,6 +150,49 @@ pub async fn fetch_feed(
     Ok(result.entries.unwrap_or_default())
 }
 
+/// YouTube's trending page for games.
+const TRENDING_GAMING_URL: &str = "https://www.youtube.com/gaming/trending";
+/// "Daily Top Music Videos - United States", kept by YouTube Charts.
+const TRENDING_MUSIC_URL: &str =
+    "https://www.youtube.com/playlist?list=PL4fGSI1pDJn61unMfmrUSz68RT8IFFnks";
+
+/// Fetch what's popular now. YouTube removed its general trending page, so
+/// this alternates between the gaming and music lists that remain. Fails only
+/// when neither can be fetched.
+pub async fn fetch_trending(
+    count: usize,
+    page: usize,
+    browser: &Option<String>,
+) -> Result<Vec<VideoEntry>> {
+    // Everything up to this page, so pages stay in step when one list runs out.
+    let total = count * page;
+    let (gaming, music) = tokio::join!(
+        fetch_feed(TRENDING_GAMING_URL, total, 1, browser),
+        fetch_feed(TRENDING_MUSIC_URL, total, 1, browser),
+    );
+    let (gaming, music) = match (gaming, music) {
+        (Err(e), Err(_)) => return Err(e),
+        (gaming, music) => (gaming.unwrap_or_default(), music.unwrap_or_default()),
+    };
+    Ok(alternate(gaming, music)
+        .into_iter()
+        .skip(total - count)
+        .take(count)
+        .collect())
+}
+
+/// Take from each list in turn; once one runs out, the rest of the other follows.
+fn alternate<T>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
+    let mut mixed = Vec::with_capacity(a.len() + b.len());
+    let (mut a, mut b) = (a.into_iter(), b.into_iter());
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return mixed,
+            (x, y) => mixed.extend(x.into_iter().chain(y)),
+        }
+    }
+}
+
 pub async fn fetch_channel_videos(
     channel_url: &str,
     sort_suffix: &str,
@@ -272,4 +315,29 @@ pub async fn check_dependency(name: &str) -> bool {
         .output()
         .await
         .is_ok_and(|o| o.status.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_alternate_continues_with_the_longer_list() {
+        assert_eq!(alternate(vec![1, 3], vec![2, 4, 5, 6]), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(alternate(vec![1, 3, 4], vec![2]), [1, 2, 3, 4]);
+        assert_eq!(alternate(Vec::<i32>::new(), vec![]), Vec::<i32>::new());
+    }
+
+    /// Needs the network and yt-dlp: `cargo test -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn test_trending_pages_load_and_differ() {
+        let first = fetch_trending(10, 1, &None).await.unwrap();
+        let second = fetch_trending(10, 2, &None).await.unwrap();
+        assert_eq!((first.len(), second.len()), (10, 10));
+        for video in first.iter().chain(&second) {
+            println!("{:?} | {:?}", video.title, video.channel);
+        }
+        assert!(second.iter().all(|v| first.iter().all(|f| f.id != v.id)));
+    }
 }

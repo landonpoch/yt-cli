@@ -117,8 +117,8 @@ impl Tab {
 
     pub fn feed_url(&self) -> Option<&str> {
         match self {
-            Tab::Search | Tab::Feed | Tab::Saved => None,
-            Tab::Trending => Some("https://www.youtube.com/feed/trending"),
+            // Trending has no page of its own; see `ytdlp::fetch_trending`.
+            Tab::Search | Tab::Feed | Tab::Saved | Tab::Trending => None,
             Tab::Subscriptions => Some("https://www.youtube.com/feed/subscriptions"),
             Tab::History => Some("https://www.youtube.com/feed/history"),
             Tab::Liked => Some("https://www.youtube.com/playlist?list=LL"),
@@ -1005,6 +1005,12 @@ impl App {
                             let page_videos = videos.into_iter().skip(start).collect();
                             DataResult::SearchResults(page_videos)
                         }
+                        Err(e) => DataResult::Error(e.to_string()),
+                    }
+                }
+                BrowseContext::Feed { tab: Tab::Trending } => {
+                    match ytdlp::fetch_trending(count, page, &browser).await {
+                        Ok(videos) => DataResult::SearchResults(videos),
                         Err(e) => DataResult::Error(e.to_string()),
                     }
                 }
