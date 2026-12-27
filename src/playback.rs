@@ -116,6 +116,12 @@ pub struct NowPlaying {
     pub flash: Option<(String, Instant)>,
     browser: Option<String>,
     viewport: Rect,
+    /// Areas drawn over the video (popups).
+    overlays: Vec<Rect>,
+    /// Whether the mini player shows the picture, or only plays the sound.
+    pub mini_picture: bool,
+    /// Whether the picture shows now.
+    picture_shown: bool,
 }
 
 impl NowPlaying {
@@ -150,6 +156,9 @@ impl NowPlaying {
             flash: None,
             browser,
             viewport,
+            overlays: Vec::new(),
+            mini_picture: true,
+            picture_shown: true,
         }
     }
 
@@ -227,16 +236,50 @@ impl NowPlaying {
             &self.queue[index],
             &self.browser,
             self.viewport,
-            self.mode,
+            self.shown_mode(),
             self.gray,
         );
+        if !self.overlays.is_empty() {
+            self.player.set_overlays(&self.overlays);
+        }
+        self.apply_volume();
+        self.status = self.player.status();
+    }
+
+    /// Sets the volume and mute of another player, such as the last one's.
+    pub fn set_volume(&mut self, volume: f64, muted: bool) {
+        self.volume = volume;
+        self.muted = muted;
+        self.apply_volume();
+    }
+
+    /// Tells a new player the volume.
+    fn apply_volume(&self) {
         if self.volume != 100.0 {
             self.player.set_volume(self.volume);
         }
         if self.muted {
             self.player.toggle_mute();
         }
-        self.status = self.player.status();
+    }
+
+    /// The mode to draw in now. A hidden picture is in a text mode, whose
+    /// cells can be covered; real pixels would show.
+    fn shown_mode(&self) -> u32 {
+        if self.picture_shown {
+            self.mode
+        } else {
+            self.text_mode
+        }
+    }
+
+    /// Shows or hides the picture; the sound plays on. While hidden, the host
+    /// covers the viewport with an overlay.
+    pub fn show_picture(&mut self, shown: bool) {
+        if shown != self.picture_shown {
+            self.picture_shown = shown;
+            self.player.set_mode(self.shown_mode());
+        }
     }
 
     /// Moves the video (layout change, resize, fullscreen).
@@ -255,8 +298,13 @@ impl NowPlaying {
         self.player.redraw();
     }
 
-    pub fn set_overlays(&self, overlays: &[Rect]) {
-        self.player.set_overlays(overlays);
+    pub fn overlays(&self) -> &[Rect] {
+        &self.overlays
+    }
+
+    pub fn set_overlays(&mut self, overlays: Vec<Rect>) {
+        self.player.set_overlays(&overlays);
+        self.overlays = overlays;
     }
 
     pub fn toggle_pause(&self) {

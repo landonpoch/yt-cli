@@ -271,9 +271,6 @@ pub struct App {
     return_screen: Screen,
     /// Clear and repaint the whole screen on the next draw (layout change).
     repaint: bool,
-    /// The help popup just closed: release its area to the video after the
-    /// next draw has painted over it.
-    help_closed: bool,
     running: bool,
     data_tx: mpsc::Sender<(u64, DataResult)>,
     data_rx: mpsc::Receiver<(u64, DataResult)>,
@@ -331,7 +328,6 @@ impl App {
             player_help: false,
             return_screen: Screen::Browse,
             repaint: false,
-            help_closed: false,
             running: true,
             data_tx,
             data_rx,
@@ -347,9 +343,8 @@ impl App {
         // else comes in first would lose the key it reads.
         let mut input = None;
         while self.running {
-            if self.screen == Screen::Player {
-                self.update_player(terminal)?;
-            } else {
+            self.update_player(terminal)?;
+            if self.screen != Screen::Player {
                 self.trigger_thumbnail_loads();
             }
 
@@ -367,30 +362,37 @@ impl App {
                 self.hits.clear();
                 terminal.draw(|frame| {
                     let area = frame.area();
+                    let mini = self.mini_areas(area);
+                    let main = mini.map_or(area, |m| m.main);
                     match self.screen {
-                        Screen::Browse => ui::browse::render(frame, self, area),
-                        Screen::Detail => ui::detail::render(frame, self, area),
+                        Screen::Browse => ui::browse::render(frame, self, main),
+                        Screen::Detail => ui::detail::render(frame, self, main),
                         Screen::Player => ui::player::render(frame, self, area),
                     }
+                    if let Some(mini) = mini {
+                        ui::mini::render(frame, self, &mini);
+                    }
                     if self.show_help {
-                        ui::help::render(frame, area);
+                        ui::help::render(frame, area, mini.is_some());
                     }
                     if self.show_quit_confirm {
                         ui::confirm::render(frame, area);
                     }
                 })?;
             }
-            if let Some(np) = self.now_playing.as_ref() {
+            // Popups that closed are off the screen now: give the video its
+            // cells back.
+            let overlays = self.video_overlays(terminal)?;
+            if let Some(np) = self.now_playing.as_mut() {
                 if self.repaint {
                     // The screen was cleared: the video draws in full again.
                     np.redraw();
                 }
-                if self.help_closed {
-                    np.set_overlays(&[]);
+                if np.overlays() != overlays {
+                    np.set_overlays(overlays);
                 }
             }
             self.repaint = false;
-            self.help_closed = false;
 
             let waiting = input.get_or_insert_with(|| {
                 tokio::task::spawn_blocking(|| {
@@ -437,12 +439,15 @@ impl App {
                 return Ok(());
             }
             if self.screen == Screen::Player && !self.show_quit_confirm {
-                return self.handle_player_input(key, terminal);
+                return self.handle_player_input(key);
             }
             // Quit confirmation takes priority
             if self.show_quit_confirm {
                 match key.code {
-                    KeyCode::Enter => self.running = false,
+                    KeyCode::Enter => {
+                        self.stop_playback();
+                        self.running = false;
+                    }
                     _ => self.show_quit_confirm = false,
                 }
                 return Ok(());
@@ -450,6 +455,13 @@ impl App {
             // Help overlay
             if self.show_help {
                 self.show_help = false;
+                return Ok(());
+            }
+            let typing = self.screen == Screen::Browse && self.search_active;
+            if !typing
+                && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
+                && self.handle_mini_input(key.code)
+            {
                 return Ok(());
             }
             match self.screen {
@@ -1516,6 +1528,10 @@ impl App {
             .unwrap_or_default();
 
         if self.player_mode.is_gui() {
+            // One at a time: end what the mini player plays.
+            if self.now_playing.is_some() {
+                self.stop_playback();
+            }
             match player::play_detached(&url, self.player_mode, &self.config).await {
                 Ok(()) => {
                     self.error_message = Some(format!("Opened in {}", self.player_mode.label()));
@@ -1654,6 +1670,10 @@ impl App {
         };
 
         if self.player_mode.is_gui() {
+            // One at a time: end what the mini player plays.
+            if self.now_playing.is_some() {
+                self.stop_playback();
+            }
             if self.player_mode == PlayerMode::Mpv {
                 // mpv handles playlist/channel URLs natively
                 let url = context_url.unwrap_or_else(|| {
@@ -1727,9 +1747,20 @@ impl App {
             }
             if self.player_help {
                 self.player_help = false;
-                self.help_closed = true;
                 return Ok(());
             }
+        }
+
+        // The mini player: a click on the video brings it back to full size.
+        if self.screen != Screen::Player
+            && (self.drag_seek.is_some() || matches!(hit, Some(Hit::Progress | Hit::Video)))
+        {
+            if click && hit == Some(Hit::Video) {
+                self.maximize_player();
+            } else {
+                self.handle_player_mouse(mouse.kind, hit, col);
+            }
+            return Ok(());
         }
 
         match self.screen {
@@ -1893,14 +1924,24 @@ impl App {
         self.return_screen = self.screen;
         self.screen = Screen::Player;
         self.player_help = false;
-        self.now_playing = Some(NowPlaying::start(
+        // One that plays on in the mini player makes way; its volume stays.
+        let last = self.now_playing.take();
+        if let Some(last) = &last {
+            last.stop();
+        }
+        let mut np = NowPlaying::start(
             queue,
             index,
             self.browser.clone(),
             ui::player::video_rect(area, false),
             crate::playback::DisplaySettings::load(),
             self.thumbnails.supports_pixels(),
-        ));
+        );
+        if let Some(last) = last {
+            np.set_volume(last.volume, last.muted);
+            np.mini_picture = last.mini_picture;
+        }
+        self.now_playing = Some(np);
         self.repaint = true;
         Ok(())
     }
@@ -1911,38 +1952,137 @@ impl App {
             np.stop();
         }
         self.player_help = false;
-        self.screen = self.return_screen;
+        self.drag_seek = None;
+        if self.screen == Screen::Player {
+            self.screen = self.return_screen;
+        }
         self.thumbnails.clear_all();
         self.repaint = true;
     }
 
-    /// Once per loop while playing: status, auto-advance, and the video's
-    /// rectangle (window resize, fullscreen).
+    /// Back to browsing, with the video playing on in the mini player.
+    fn minimize_player(&mut self) {
+        self.player_help = false;
+        self.drag_seek = None;
+        self.screen = self.return_screen;
+        self.thumbnails.clear_all();
+    }
+
+    /// From the mini player to the whole screen.
+    fn maximize_player(&mut self) {
+        self.drag_seek = None;
+        self.return_screen = self.screen;
+        self.screen = Screen::Player;
+        self.thumbnails.clear_all();
+    }
+
+    /// Where the mini player goes, when it shows.
+    fn mini_areas(&self, area: ratatui::layout::Rect) -> Option<ui::mini::Areas> {
+        let np = self.now_playing.as_ref()?;
+        (self.screen != Screen::Player)
+            .then(|| ui::mini::areas(area, np.mini_picture, self.thumbnails.font_size()))
+    }
+
+    /// The areas drawn over the video, which it must leave alone.
+    fn video_overlays(&self, terminal: &DefaultTerminal) -> Result<Vec<tplay::Rect>> {
+        let size = terminal.size()?;
+        let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
+        let mini = self.mini_areas(area);
+        let mut overlays = Vec::new();
+        if self.screen == Screen::Player && self.player_help {
+            overlays.push(ui::player::help_area(area));
+        }
+        if self.show_help {
+            overlays.push(ui::help::popup_area(area, mini.is_some()));
+        }
+        if self.show_quit_confirm {
+            overlays.push(ui::confirm::popup_area(area));
+        }
+        if let Some(mini) = mini.filter(|m| m.picture.is_none()) {
+            overlays.push(ui::mini::parking_rect(mini.strip));
+        }
+        Ok(overlays.into_iter().map(ui::player::to_tplay).collect())
+    }
+
+    /// Keys for the mini player, on any screen. Returns whether it was one.
+    fn handle_mini_input(&mut self, key: KeyCode) -> bool {
+        let Some(np) = self.now_playing.as_mut() else {
+            return false;
+        };
+        match key {
+            KeyCode::Char('b') => self.maximize_player(),
+            KeyCode::Char(' ') => np.toggle_pause(),
+            KeyCode::Char('n') => np.next(),
+            KeyCode::Char('N') => np.previous(),
+            KeyCode::Char(',') => np.seek_by(-10.0),
+            KeyCode::Char('.') => np.seek_by(10.0),
+            KeyCode::Char('-') => np.change_volume(-10.0),
+            KeyCode::Char('+' | '=') => np.change_volume(10.0),
+            KeyCode::Char('m') => np.toggle_mute(),
+            KeyCode::Char('v') => {
+                np.mini_picture = !np.mini_picture;
+                self.thumbnails.clear_all();
+            }
+            KeyCode::Char('X') => self.stop_playback(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Once per loop. Keeps the playing video going: the next one when it ends, and its
+    /// place on the screen.
     fn update_player(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         let size = terminal.size()?;
         let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
+        let full = self.screen == Screen::Player;
         let Some(np) = self.now_playing.as_mut() else {
-            self.screen = self.return_screen;
+            if full {
+                self.screen = self.return_screen;
+            }
             return Ok(());
         };
         let index = np.index;
         np.tick();
-        if np.index != index {
+        if full && np.index != index {
             // The next video started: clear the last one's picture.
             self.repaint = true;
         }
-        let rect = ui::player::video_rect(area, np.fullscreen);
+        if !full && np.status.state == tplay::State::Ended {
+            // The last one ended (`tick` moves on otherwise).
+            self.stop_playback();
+            return Ok(());
+        }
+
+        let (rect, shown) = match self.mini_areas(area) {
+            Some(mini) => (
+                mini.picture
+                    .unwrap_or_else(|| ui::mini::parking_rect(mini.strip)),
+                mini.picture.is_some(),
+            ),
+            None => {
+                let fullscreen = self.now_playing.as_ref().is_some_and(|np| np.fullscreen);
+                (ui::player::areas(area, fullscreen).video, true)
+            }
+        };
+        let rect = ui::player::to_tplay(rect);
+        let overlays = self.video_overlays(terminal)?;
+        let Some(np) = self.now_playing.as_mut() else {
+            return Ok(());
+        };
+        // Claim the cells of a new popup before it's drawn. (Those of one that
+        // closed go back after drawing.)
+        if overlays.iter().any(|o| !np.overlays().contains(o)) {
+            np.set_overlays(overlays);
+        }
+        np.show_picture(shown);
         if rect != np.viewport() {
             np.set_viewport(rect);
-            if self.player_help {
-                np.set_overlays(&[ui::player::help_rect(area)]);
-            }
             self.repaint = true;
         }
         Ok(())
     }
 
-    fn handle_player_input(&mut self, key: KeyEvent, terminal: &mut DefaultTerminal) -> Result<()> {
+    fn handle_player_input(&mut self, key: KeyEvent) -> Result<()> {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             self.stop_playback();
             self.running = false;
@@ -1951,7 +2091,6 @@ impl App {
         if self.player_help {
             // Any key closes the help.
             self.player_help = false;
-            self.help_closed = true;
             return Ok(());
         }
         let Some(np) = self.now_playing.as_mut() else {
@@ -1971,6 +2110,7 @@ impl App {
             KeyCode::Char('g') => np.toggle_gray(),
             KeyCode::Char('v') => np.toggle_pixels(),
             KeyCode::Char('f') => np.fullscreen = !np.fullscreen,
+            KeyCode::Char('b') => self.minimize_player(),
             KeyCode::Char(digit @ '0'..='9') => np.set_mode(digit as u32 - '0' as u32),
             // Shift+1 to Shift+9: jump to 10% .. 90%.
             KeyCode::Char(c @ ('!' | '@' | '#' | '$' | '%' | '^' | '&' | '*' | '(')) => {
@@ -1978,10 +2118,6 @@ impl App {
                 np.seek_to_fraction(tenths as f64 / 10.0);
             }
             KeyCode::Char('?') => {
-                // Claim the popup's cells from the video first, then draw it.
-                let size = terminal.size()?;
-                let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
-                np.set_overlays(&[ui::player::help_rect(area)]);
                 self.player_help = true;
             }
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => self.stop_playback(),
@@ -2005,6 +2141,10 @@ impl App {
         };
 
         if self.player_mode.is_gui() {
+            // One at a time: end what the mini player plays.
+            if self.now_playing.is_some() {
+                self.stop_playback();
+            }
             // GUI players: spawn detached, stay in TUI
             match player::play_detached(&url, self.player_mode, &self.config).await {
                 Ok(()) => {
