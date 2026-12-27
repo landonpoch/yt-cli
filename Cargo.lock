@@ -3750,7 +3750,7 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 [[package]]
 name = "tplay"
 version = "0.14.0"
-source = "git+https://github.com/landonpoch/tplay?branch=lmp%2Fpixel-mode#02e9cf417bc2a54147bd57504da417a13af57fc0"
+source = "git+https://github.com/maxcurzi/tplay?branch=main#f6d0ce373ee87a71c046cbc4bcd76bc201935f4d"
 dependencies = [
  "base64 0.22.1",
  "clap",
