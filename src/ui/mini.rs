@@ -8,7 +8,7 @@ use ratatui::{
     layout::{Alignment, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, Borders, Paragraph},
 };
 
 use crate::app::{App, Hit, HitArea};
@@ -207,18 +207,11 @@ fn render_pane(frame: &mut Frame, np: &NowPlaying, areas: &Areas) -> Rect {
     );
     let row = |n: u16| Rect::new(details.x, details.y + n, details.width, 1).intersection(details);
 
-    // The title takes a second line when it needs one.
-    let title = Line::styled(np.current().title.clone(), theme::title());
-    let title_rows = if title.width() > details.width as usize {
-        2
-    } else {
-        1
-    };
-    let title = Paragraph::new(title).wrap(Wrap { trim: true });
-    frame.render_widget(
-        title,
-        Rect::new(details.x, details.y, details.width, title_rows).intersection(details),
-    );
+    let title = ui::wrap(&np.current().title, details.width as usize, 2);
+    let title_rows = title.len() as u16;
+    for (n, line) in (0..).zip(title) {
+        frame.render_widget(Line::styled(line, theme::title()), row(n));
+    }
     frame.render_widget(about_line(np), row(title_rows));
     // These have a column of margin of their own.
     let wide = |r: Rect| Rect::new(r.x - 1, r.y, r.width + 1, r.height);
@@ -243,7 +236,10 @@ fn render_pane(frame: &mut Frame, np: &NowPlaying, areas: &Areas) -> Rect {
     }
     for (n, item) in (1..).zip(next) {
         frame.render_widget(
-            Line::styled(item.title.clone(), theme::muted()),
+            Line::styled(
+                ui::truncate(&item.title, details.width as usize),
+                theme::muted(),
+            ),
             row(list_top + n),
         );
     }
