@@ -1,4 +1,4 @@
-//! Downloads videos with yt-dlp, into the directory yt-cli was started in.
+//! Downloads videos with yt-dlp, into the directory ytty was started in.
 
 use std::path::Path;
 use std::process::Stdio;

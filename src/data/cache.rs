@@ -19,12 +19,12 @@ pub struct Cache {
 impl Cache {
     pub fn new() -> Result<Self> {
         let cache_dir = dirs::cache_dir().ok_or_else(|| eyre!("Could not find cache directory"))?;
-        let thumbnail_dir = cache_dir.join("yt-cli").join("thumbnails");
+        let thumbnail_dir = crate::config::app_dir(cache_dir).join("thumbnails");
         std::fs::create_dir_all(&thumbnail_dir)?;
 
-        let data_dir = dirs::data_dir()
-            .ok_or_else(|| eyre!("Could not find data directory"))?
-            .join("yt-cli");
+        let data_dir = crate::config::app_dir(
+            dirs::data_dir().ok_or_else(|| eyre!("Could not find data directory"))?,
+        );
         std::fs::create_dir_all(&data_dir)?;
 
         Ok(Self {
