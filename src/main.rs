@@ -13,7 +13,7 @@ use clap::Parser;
 use color_eyre::eyre::Result;
 
 #[derive(Parser)]
-#[command(name = "yt-cli", version = env!("BUILD_VERSION"), about = "Browse YouTube from the terminal")]
+#[command(name = "ytty", version = env!("BUILD_VERSION"), about = "Browse YouTube from the terminal")]
 struct Args {
     /// Initial search query
     query: Option<String>,
@@ -36,12 +36,14 @@ struct Args {
 async fn main() -> Result<()> {
     color_eyre::install()?;
     let args = Args::parse();
+    // Formerly yt-cli: bring its folders along.
+    config::move_old_folders();
     let config = config::Config::load();
 
     // Handle --clear-cache before anything else
     if let Some(ref what) = args.clear_cache {
-        let cache_dir = dirs::cache_dir().unwrap_or_default().join("yt-cli");
-        let data_dir = dirs::data_dir().unwrap_or_default().join("yt-cli");
+        let cache_dir = config::app_dir(dirs::cache_dir().unwrap_or_default());
+        let data_dir = config::app_dir(dirs::data_dir().unwrap_or_default());
 
         match what.as_str() {
             "thumbnails" => {

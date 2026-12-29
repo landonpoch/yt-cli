@@ -15,9 +15,14 @@ fn main() {
     let stamp = match git(&["rev-parse", "--short", "HEAD"]) {
         Some(commit) => {
             // Built with uncommitted changes to this package: say so.
-            let changed = git(&["status", "--porcelain", "--untracked-files=no", "--", "."]).is_some();
+            let changed =
+                git(&["status", "--porcelain", "--untracked-files=no", "--", "."]).is_some();
             let date = git(&["log", "-1", "--format=%cs"]).unwrap_or_default();
-            let commit = if changed { format!("{commit}+changes") } else { commit };
+            let commit = if changed {
+                format!("{commit}+changes")
+            } else {
+                commit
+            };
             format!("{version} ({commit}, {date})")
         }
         None => format!("{version} (commit unknown)"),

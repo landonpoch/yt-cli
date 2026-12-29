@@ -88,7 +88,7 @@ pub fn status_message(error: Option<&str>, notice: Option<&str>) -> Option<Span<
 /// The app's mark: a red play badge.
 pub fn brand() -> Span<'static> {
     Span::styled(
-        " ▶ yt-cli ",
+        " ▶ ytty ",
         Style::default()
             .fg(Color::White)
             .bg(ACCENT)

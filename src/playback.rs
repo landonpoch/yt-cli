@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tplay::{Options, Player, Rect, Status};
 
 /// How videos are drawn, remembered between videos and between runs
-/// (in ~/.config/yt-cli/player.json).
+/// (in ~/.config/ytty/player.json).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DisplaySettings {

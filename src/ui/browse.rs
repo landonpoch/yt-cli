@@ -151,7 +151,7 @@ fn render_header(frame: &mut Frame, app: &mut App, area: Rect) {
     };
 
     let mut spans = vec![theme::brand(), Span::raw("  ")];
-    let mut x = UnicodeWidthStr::width(" ▶ yt-cli ") + 2;
+    let mut x = UnicodeWidthStr::width(" ▶ ytty ") + 2;
     let mut underline = None;
     for (i, (number, label)) in tabs.iter().enumerate() {
         let active = i == selected;

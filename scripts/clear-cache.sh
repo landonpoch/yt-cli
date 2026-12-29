@@ -1,9 +1,9 @@
 #!/bin/bash
 set -e
 
-CACHE_DIR="$HOME/Library/Caches/yt-cli"
-DATA_DIR="$HOME/Library/Application Support/yt-cli"
-CONFIG_DIR="$HOME/.config/yt-cli"
+CACHE_DIR="$HOME/Library/Caches/ytty"
+DATA_DIR="$HOME/Library/Application Support/ytty"
+CONFIG_DIR="$HOME/.config/ytty"
 
 case "${1:-}" in
     thumbnails)
