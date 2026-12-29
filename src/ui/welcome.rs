@@ -9,12 +9,12 @@ use ratatui::{
 use crate::ui::theme;
 
 const LOGO: &[&str] = &[
-    r"         _            _ _  ",
-    r"  _   _ | |_      ___| (_) ",
-    r" | | | || __|____/ __| | | ",
-    r" | |_| || ||____| (__| | | ",
-    r"  \__, | \__|    \___|_|_| ",
-    r"  |___/                    ",
+    r"        _   _          ",
+    r"  _   _| |_| |_ _   _  ",
+    r" | | | | __| __| | | | ",
+    r" | |_| | |_| |_| |_| | ",
+    r"  \__, |\__|\__|\__, | ",
+    r"  |___/         |___/  ",
 ];
 
 pub fn render(frame: &mut Frame, area: Rect, search_history: &[String], selected: usize) {
