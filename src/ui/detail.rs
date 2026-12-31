@@ -220,6 +220,7 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
         theme::hint("c", "channel"),
         theme::hint("s", app.save_hint()),
         theme::hint("D", "download"),
+        theme::hint("A", "mp3"),
         theme::hint("y", "copy link"),
         theme::hint("esc", "back"),
     ];

@@ -709,6 +709,7 @@ fn render_status_bar(frame: &mut Frame, app: &App, area: Rect) {
                 ("h l", "page"),
                 ("d", "details"),
                 ("D", "download"),
+                ("A", "mp3"),
                 ("c", "channel"),
                 ("/", "search"),
                 ("?", "help"),

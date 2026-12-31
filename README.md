@@ -41,6 +41,7 @@ Press `?` for every key. The main ones:
 | `Space` `n` `N` | Pause, next / previous video |
 | `,` `.` `-` `+` | Back / forward 10 s, volume |
 | `v` | Pixels on / off |
+| `D` `A` | Download the video (mp4) / just the sound (mp3) |
 | `q` | Quit |
 
 ## License

@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use crate::data::cache::Cache;
 use crate::data::models::{ChannelInfo, VideoDetail, VideoEntry};
 use crate::data::ytdlp;
-use crate::download::{self, Download, DownloadEvent, Progress};
+use crate::download::{self, Download, DownloadEvent, Kind, Progress};
 use crate::event::DataResult;
 use crate::lineup::Lineup;
 use crate::playback::{NowPlaying, QueueItem};
@@ -765,8 +765,8 @@ impl App {
             }
             KeyCode::Char('e') => self.enqueue_selected(false),
             KeyCode::Char('E') => self.enqueue_selected(true),
-            KeyCode::Char('D') => match self.selected_item() {
-                Some(item) => self.download(item),
+            KeyCode::Char(key @ ('D' | 'A')) => match self.selected_item() {
+                Some(item) => self.download(item, download_kind(key)),
                 None => {
                     if !self.videos.is_empty() {
                         self.error_message =
@@ -938,9 +938,9 @@ impl App {
             }
             KeyCode::Char('e') => self.enqueue_detail(false),
             KeyCode::Char('E') => self.enqueue_detail(true),
-            KeyCode::Char('D') => {
+            KeyCode::Char(key @ ('D' | 'A')) => {
                 if let Some(item) = self.detail_item() {
-                    self.download(item);
+                    self.download(item, download_kind(key));
                 }
             }
             KeyCode::Char('s') => {
@@ -2095,23 +2095,34 @@ impl App {
         }
     }
 
-    /// Downloads a video into the current directory, in the background.
-    fn download(&mut self, item: QueueItem) {
-        if self.downloads.iter().any(|d| d.url == item.url) {
+    /// Downloads a video, or its sound, into the current directory, in the
+    /// background.
+    fn download(&mut self, item: QueueItem, kind: Kind) {
+        if self
+            .downloads
+            .iter()
+            .any(|d| d.url == item.url && d.kind == kind)
+        {
             self.announce("Already downloading this".to_string());
             return;
         }
         let directory = std::env::current_dir()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|_| "the current directory".to_string());
-        self.announce(format!("Downloading to {directory}"));
+        let what = match kind {
+            Kind::Video => "Downloading",
+            Kind::Audio => "Downloading the sound (mp3)",
+        };
+        self.announce(format!("{what} to {directory}"));
         download::start(
             item.url.clone(),
+            kind,
             self.browser.clone(),
             self.download_tx.clone(),
         );
         self.downloads.push(Download {
             url: item.url,
+            kind,
             title: item.title,
             progress: Progress::Starting,
         });
@@ -2119,13 +2130,21 @@ impl App {
 
     fn handle_download_event(&mut self, event: DownloadEvent) {
         match event {
-            DownloadEvent::Progress { url, percent } => {
-                if let Some(download) = self.downloads.iter_mut().find(|d| d.url == url) {
+            DownloadEvent::Progress { url, kind, percent } => {
+                let found = self
+                    .downloads
+                    .iter_mut()
+                    .find(|d| d.url == url && d.kind == kind);
+                if let Some(download) = found {
                     download.progress.update(percent);
                 }
             }
-            DownloadEvent::Done { url, result } => {
-                let Some(at) = self.downloads.iter().position(|d| d.url == url) else {
+            DownloadEvent::Done { url, kind, result } => {
+                let found = self
+                    .downloads
+                    .iter()
+                    .position(|d| d.url == url && d.kind == kind);
+                let Some(at) = found else {
                     return;
                 };
                 let title = self.downloads.remove(at).title;
@@ -2374,9 +2393,9 @@ impl App {
             KeyCode::Char('v') => np.toggle_pixels(),
             KeyCode::Char('f') => np.fullscreen = !np.fullscreen,
             KeyCode::Char('b') => self.minimize_player(),
-            KeyCode::Char('D') => {
+            KeyCode::Char(key @ ('D' | 'A')) => {
                 let item = np.current().clone();
-                self.download(item);
+                self.download(item, download_kind(key));
             }
             KeyCode::Char(digit @ '0'..='9') => np.set_mode(digit as u32 - '0' as u32),
             // Shift+1 to Shift+9: jump to 10% .. 90%.
@@ -2446,4 +2465,9 @@ pub fn clear_screen(terminal: &mut DefaultTerminal) -> Result<()> {
     // previous frame too, so the next draw sends every non-blank cell.
     terminal.swap_buffers();
     Ok(())
+}
+
+/// What `D` (the video) and `A` (just the sound) download.
+fn download_kind(key: char) -> Kind {
+    if key == 'A' { Kind::Audio } else { Kind::Video }
 }
