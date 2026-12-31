@@ -2,6 +2,13 @@
 name = "ytty"
 version = "0.1.0"
 edition = "2024"
+description = "Browse and watch YouTube in the terminal: thumbnails, search, subscriptions, a queue, and a built-in player"
+license = "MIT"
+repository = "https://github.com/landonpoch/ytty"
+readme = "README.md"
+keywords = ["youtube", "terminal", "tui", "video", "player"]
+categories = ["command-line-utilities", "multimedia::video"]
+exclude = ["Formula/", "scripts/", ".DS_Store"]
 
 [dependencies]
 base64 = "0.22"
@@ -22,5 +29,5 @@ ratatui-core = "=0.1.0"
 ratatui-image = { version = "10.0.6", default-features = false, features = ["crossterm", "image-defaults", "tokio"] }
 image = "0.25"
 futures = "0.3.32"
-# In-app terminal player (our fork; library API on this branch).
+# The built-in terminal player.
 tplay = "0.15.1"
