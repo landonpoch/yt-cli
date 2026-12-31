@@ -33,6 +33,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("d", "Video details"),
             ("y", "Copy link"),
             ("D", "Download to the current directory (mp4)"),
+            ("A", "Download just the sound (mp3)"),
         ],
     ),
     (

@@ -1,4 +1,5 @@
-//! Downloads videos with yt-dlp, into the directory ytty was started in.
+//! Downloads videos, or just their sound as mp3, with yt-dlp, into the
+//! directory ytty was started in.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -7,9 +8,19 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
+/// What a download keeps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    /// The video, as an mp4.
+    Video,
+    /// Just the sound, as an mp3.
+    Audio,
+}
+
 /// A download that's running.
 pub struct Download {
     pub url: String,
+    pub kind: Kind,
     pub title: String,
     pub progress: Progress,
 }
@@ -37,26 +48,34 @@ impl Progress {
 pub enum DownloadEvent {
     Progress {
         url: String,
+        kind: Kind,
         percent: f64,
     },
     /// Done: the file's name, or why it failed.
     Done {
         url: String,
+        kind: Kind,
         result: Result<String, String>,
     },
 }
 
 /// Starts downloading `url` in the background. It ends with the app; yt-dlp
 /// goes on from there when the video is downloaded again.
-pub fn start(url: String, browser: Option<String>, events: mpsc::Sender<DownloadEvent>) {
+pub fn start(
+    url: String,
+    kind: Kind,
+    browser: Option<String>,
+    events: mpsc::Sender<DownloadEvent>,
+) {
     tokio::spawn(async move {
-        let result = run(&url, &browser, &events).await;
-        let _ = events.send(DownloadEvent::Done { url, result }).await;
+        let result = run(&url, kind, &browser, &events).await;
+        let _ = events.send(DownloadEvent::Done { url, kind, result }).await;
     });
 }
 
 async fn run(
     url: &str,
+    kind: Kind,
     browser: &Option<String>,
     events: &mpsc::Sender<DownloadEvent>,
 ) -> Result<String, String> {
@@ -64,6 +83,18 @@ async fn run(
     if let Some(browser) = browser {
         command.args(["--cookies-from-browser", browser]);
     }
+    match kind {
+        // An mp4 that plays everywhere, in the best quality there is of that.
+        Kind::Video => command
+            .args(["-S", "vcodec:h264,lang,quality,res,fps,hdr:12,acodec:aac"])
+            .args(["--merge-output-format", "mp4", "--remux-video", "mp4"]),
+        // The best sound there is, made into an mp3 (by FFmpeg) with its title,
+        // channel and thumbnail in it, so music players show them.
+        Kind::Audio => command
+            .args(["-f", "bestaudio/best", "--extract-audio"])
+            .args(["--audio-format", "mp3", "--audio-quality", "0"])
+            .args(["--embed-metadata", "--embed-thumbnail"]),
+    };
     let mut child = command
         .args(["--no-playlist", "--newline", "--progress", "--no-simulate"])
         .args([
@@ -73,9 +104,6 @@ async fn run(
         .args(["--print", "after_move:saved %(filepath)s"])
         // A live stream would go on until it ends.
         .args(["--match-filters", "!is_live"])
-        // An mp4 that plays everywhere, in the best quality there is of that.
-        .args(["-S", "vcodec:h264,lang,quality,res,fps,hdr:12,acodec:aac"])
-        .args(["--merge-output-format", "mp4", "--remux-video", "mp4"])
         .args(["-P", ".", "-o", "%(title)s [%(id)s].%(ext)s", "--", url])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -101,7 +129,8 @@ async fn run(
                     saved = Some(path.to_string());
                 } else if let Some(percent) = parse_percent(&line) {
                     let url = url.to_string();
-                    let _ = events.send(DownloadEvent::Progress { url, percent }).await;
+                    let event = DownloadEvent::Progress { url, kind, percent };
+                    let _ = events.send(event).await;
                 }
             }
         }

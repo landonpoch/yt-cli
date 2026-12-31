@@ -84,6 +84,7 @@ const HELP: &[(&str, &str)] = &[
     ("f", "Fullscreen"),
     ("b", "Keep browsing while it plays"),
     ("D", "Download to the current directory"),
+    ("A", "Download just the sound (mp3)"),
     ("?", "This help"),
     ("q / Esc", "Back to browsing"),
     ("Mouse", "Bar: seek · video: pause · wheel: volume"),
