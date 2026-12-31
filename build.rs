@@ -10,6 +10,13 @@ fn git(args: &[&str]) -> Option<String> {
     (out.status.success() && !text.is_empty()).then_some(text)
 }
 
+/// The commit in `.cargo_vcs_info.json`, which `cargo package` writes.
+fn packaged_commit() -> Option<String> {
+    let info = std::fs::read_to_string(".cargo_vcs_info.json").ok()?;
+    let sha = info.split("\"sha1\"").nth(1)?.split('"').nth(1)?;
+    Some(sha.chars().take(7).collect())
+}
+
 fn main() {
     let version = env!("CARGO_PKG_VERSION");
     let stamp = match git(&["rev-parse", "--short", "HEAD"]) {
@@ -25,7 +32,11 @@ fn main() {
             };
             format!("{version} ({commit}, {date})")
         }
-        None => format!("{version} (commit unknown)"),
+        // Built from a crates.io package: Cargo records the commit it was made from.
+        None => match packaged_commit() {
+            Some(commit) => format!("{version} ({commit})"),
+            None => format!("{version} (commit unknown)"),
+        },
     };
     println!("cargo:rustc-env=BUILD_VERSION={stamp}");
     // Rebuild the stamp when the checkout moves or its files change.
